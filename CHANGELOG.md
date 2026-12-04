@@ -43,6 +43,15 @@ All notable changes to this package are documented in this file. The format is b
   and JSR packages.
 - `typecheck`, `lint` and `lint:fix` scripts.
 
+### Dependencies
+
+- `@tioniq/eventiq` ^1.3.2 → ^1.4.0 and `@tioniq/disposiq` ^1.3.5 → ^1.5.1.
+- Development tooling: biome 1.9.4 → 2.6.10 (configuration migrated), jest 30.2.0 → 30.5.2, ts-jest 29.4.5 →
+  29.4.15, `@types/jest` 29.5.14 → 30.0.0, `@types/node` 22.15.3 → 26.6.11, tsup 8.5.0 → 9.0.0, typescript
+  5.9.3 → 6.0.3 and jsr 0.13.5 → 0.14.3. TypeScript 7 is not used yet: it ships without the JavaScript compiler API
+  that the declaration build and ts-jest need. Building the package now needs Node.js 22.18, 24.11 or 26 and later
+  (required by tsup 9); the published package is unaffected.
+
 ### Documentation
 
 - README rewritten: channels, request handlers and their error mapping, notifications, closing, options, tracing
