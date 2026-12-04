@@ -1,5 +1,14 @@
 {
   "name": "@tioniq/json-rpc",
   "version": "0.0.5",
-  "exports": "./src/index.ts"
+  "exports": "./src/index.ts",
+  "publish": {
+    "include": [
+      "src/**/*.ts",
+      "README.md",
+      "LICENSE",
+      "CHANGELOG.md",
+      "jsr.json"
+    ]
+  }
 }
