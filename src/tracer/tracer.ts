@@ -1,6 +1,6 @@
-import type * as rpc from "../types.ts"
-import type { Peer } from "../json-rpc.ts"
 import type { EventObserver } from "@tioniq/eventiq"
+import type { Peer } from "../json-rpc.ts"
+import type * as rpc from "../types.ts"
 
 export interface Tracer {
   get outcomeRequest(): EventTracer<OutcomeRequestEvent>

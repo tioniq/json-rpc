@@ -1,13 +1,13 @@
-﻿import {
-  type ChannelMinimal,
+import { ObjectDisposedException } from "@tioniq/disposiq"
+import { EventDispatcher, type EventObserver } from "@tioniq/eventiq"
+import {
   type Channel,
-  Peer,
-  isRpcError,
+  type ChannelMinimal,
   ConnectionClosedException,
   METHOD_NOT_FOUND,
+  Peer,
+  isRpcError,
 } from "../src"
-import { EventDispatcher, type EventObserver } from "@tioniq/eventiq"
-import { ObjectDisposedException } from "@tioniq/disposiq"
 
 describe("peer", () => {
   beforeEach(() => {

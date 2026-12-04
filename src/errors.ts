@@ -1,5 +1,3 @@
-// biome-ignore lint/suspicious/noShadowRestrictedNames: This is a false positive
-import type { Error } from "./types.ts"
 import {
   INTERNAL_ERROR,
   INVALID_PARAMS,
@@ -8,6 +6,8 @@ import {
   PARSE_ERROR,
   SERVER_ERROR,
 } from "./error-codes.ts"
+// biome-ignore lint/suspicious/noShadowRestrictedNames: This is a false positive
+import type { Error } from "./types.ts"
 
 type DefaultErrors =
   | "parseError"

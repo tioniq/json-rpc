@@ -1,26 +1,12 @@
 {
   "preset": "ts-jest",
   "testEnvironment": "node",
-  "moduleFileExtensions": [
-    "ts",
-    "js"
-  ],
-  "testMatch": [
-    "**/*.test.ts",
-    "**/*.spec.ts"
-  ],
-  "collectCoverageFrom": [
-    "src/**/*.ts"
-  ],
-  "coverageReporters": [
-    "lcov",
-    "json-summary",
-    "text-summary"
-  ],
+  "moduleFileExtensions": ["ts", "js"],
+  "testMatch": ["**/*.test.ts", "**/*.spec.ts"],
+  "collectCoverageFrom": ["src/**/*.ts"],
+  "coverageReporters": ["lcov", "json-summary", "text-summary"],
   "transform": {
     "^.+\\.(ts|tsx)$": "ts-jest"
   },
-  "testPathIgnorePatterns": [
-    "/node_modules/"
-  ]
+  "testPathIgnorePatterns": ["/node_modules/"]
 }

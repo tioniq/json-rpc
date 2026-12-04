@@ -1,4 +1,5 @@
 import { type EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
+import type { TimeProvider } from "../time/time-provider.ts"
 import type {
   EventTracer,
   IncomeNotificationEvent,
@@ -9,7 +10,6 @@ import type {
   OutcomeResponseEvent,
   Tracer,
 } from "./tracer.ts"
-import type { TimeProvider } from "../time/time-provider.ts"
 
 export class TracerImpl implements Tracer {
   constructor(timeProvider: TimeProvider) {

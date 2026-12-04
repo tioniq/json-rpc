@@ -1,7 +1,7 @@
-﻿import type { Channel } from "./channel.ts"
-import type { Deserializer } from "./json-rpc.ts"
 import { Disposable } from "@tioniq/disposiq"
 import { EventDispatcher, type EventObserver } from "@tioniq/eventiq"
+import type { Channel } from "./channel.ts"
+import type { Deserializer } from "./json-rpc.ts"
 import type * as rpc from "./types.ts"
 
 export interface RpcMessageReceiverOptions {

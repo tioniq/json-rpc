@@ -1,6 +1,6 @@
-﻿import type { JsonRpcMessage, Serializer } from "./json-rpc.ts"
-import type { PromiseOrValue } from "./utils/async.ts"
 import type { Channel } from "./channel.ts"
+import type { JsonRpcMessage, Serializer } from "./json-rpc.ts"
+import type { PromiseOrValue } from "./utils/async.ts"
 import { Completer } from "./utils/completer.ts"
 
 export interface RpcMessageSenderOptions {

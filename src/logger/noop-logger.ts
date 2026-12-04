@@ -1,21 +1,13 @@
-import type { Logger } from './logger.ts'
+import type { Logger } from "./logger.ts"
 
 class NoopLogger implements Logger {
-  error(): void {
+  error(): void {}
 
-  }
+  warn(): void {}
 
-  warn(): void {
+  info(): void {}
 
-  }
-
-  info(): void {
-
-  }
-
-  debug(): void {
-
-  }
+  debug(): void {}
 }
 
 export const noopLogger = new NoopLogger()

@@ -27,7 +27,9 @@ describe("notifications", () => {
     const peer = new Peer(channel)
     const subscriptions = []
     for (let i = 0; i < 100; i++) {
-      subscriptions.push(peer.onNotification(`callback.${i}`).subscribe(jest.fn()))
+      subscriptions.push(
+        peer.onNotification(`callback.${i}`).subscribe(jest.fn()),
+      )
     }
     expect(notificationMethods(peer)).toHaveLength(100)
     for (const subscription of subscriptions) {

@@ -26,7 +26,10 @@ describe("send failures", () => {
     await waitForRejectionTracking()
     expect(unhandled).not.toHaveBeenCalled()
     expect(logger.error).toHaveBeenCalledWith("Failed to send notification", {
-      notification: expect.objectContaining({ method: "ping", params: { a: 1 } }),
+      notification: expect.objectContaining({
+        method: "ping",
+        params: { a: 1 },
+      }),
       error,
     })
   })

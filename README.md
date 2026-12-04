@@ -1,4 +1,4 @@
-﻿# Json-RPC 2.0 Implementation
+# Json-RPC 2.0 Implementation
 
 ![npm version](https://img.shields.io/npm/v/@tioniq/json-rpc)
 [![npm bundle size](https://img.shields.io/bundlephobia/minzip/@tioniq/json-rpc)](https://bundlephobia.com/package/@tioniq/json-rpc)

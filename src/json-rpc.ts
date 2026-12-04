@@ -1,29 +1,29 @@
-import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import {
   DisposableAction,
   DisposableStore,
   type Disposiq,
   type IDisposable,
 } from "@tioniq/disposiq"
+import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import type { Channel } from "./channel.ts"
-import { Completer } from "./utils/completer.ts"
-import { uuid } from "./utils/uuid.ts"
+import { ConnectionClosedException, Errors } from "./errors.ts"
+import type { Logger } from "./logger/logger.ts"
+import { noopLogger } from "./logger/noop-logger.ts"
+import { RpcMessageReceiver } from "./receiver.ts"
+import { RpcMessageSender } from "./sender.ts"
+import { defaultTimeProvider } from "./time/default-time-provider.ts"
+import type { TimeProvider } from "./time/time-provider.ts"
+import { TracerImpl } from "./tracer/tracer-impl.ts"
+import type { Tracer } from "./tracer/tracer.ts"
 import type * as rpc from "./types.ts"
 import type { RequestId } from "./types.ts"
-import type { Logger } from "./logger/logger.ts"
-import { ConnectionClosedException, Errors } from "./errors.ts"
-import { noopLogger } from "./logger/noop-logger.ts"
 import {
-  handlePromiseOrValueFunction,
   type PromiseOrValue,
+  handlePromiseOrValueFunction,
   runPromiseOrValue,
 } from "./utils/async.ts"
-import type { Tracer } from "./tracer/tracer.ts"
-import type { TimeProvider } from "./time/time-provider.ts"
-import { defaultTimeProvider } from "./time/default-time-provider.ts"
-import { TracerImpl } from "./tracer/tracer-impl.ts"
-import { RpcMessageSender } from "./sender.ts"
-import { RpcMessageReceiver } from "./receiver.ts"
+import { Completer } from "./utils/completer.ts"
+import { uuid } from "./utils/uuid.ts"
 
 type NotificationListener = (params: unknown) => void
 
@@ -796,7 +796,14 @@ export type JsonRpcMessage =
   | JsonRpcNotificationMessage
 
 export function isRpcError(e: unknown): e is rpc.Error {
-  return typeof e === 'object' && e !== null && 'code' in e && 'message' in e && typeof e.code === 'number' && typeof e.message === 'string'
+  return (
+    typeof e === "object" &&
+    e !== null &&
+    "code" in e &&
+    "message" in e &&
+    typeof e.code === "number" &&
+    typeof e.message === "string"
+  )
 }
 
 /**
