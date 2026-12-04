@@ -347,7 +347,7 @@ export class Peer implements IDisposable {
    * Will throw {@link ConnectionClosedException} to all pending requests even
    * if `closeChannelOnDispose` is set to false.
    */
-  dispose() {
+  dispose(): void {
     this._disposables.dispose()
   }
 
