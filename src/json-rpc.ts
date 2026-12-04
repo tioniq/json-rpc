@@ -726,14 +726,8 @@ export class Peer implements IDisposable {
   private _handleRequestError(requestId: rpc.RequestId, error: rpc.Error) {
     const completer = this._pendingRequests.get(requestId)
     if (completer == undefined) {
-      const details = `Request ${requestId} not found`
-      this._logger.error(details)
-      this.sendError({
-        ...Errors.invalidRequest,
-        data: {
-          details: details,
-        },
-      })
+      // A response is never answered, not even an unexpected one
+      this._logger.error(`Request ${requestId} not found`)
       return
     }
     this._pendingRequests.delete(requestId)
@@ -746,14 +740,8 @@ export class Peer implements IDisposable {
   private _handleResponse(response: rpc.Response) {
     const completer = this._pendingRequests.get(response.id)
     if (completer == null) {
-      const details = `Request ${response.id} not found`
-      this._logger.error(details)
-      this.sendError({
-        ...Errors.invalidRequest,
-        data: {
-          details: details,
-        },
-      })
+      // A response is never answered, not even an unexpected one
+      this._logger.error(`Request ${response.id} not found`)
       return
     }
     this._pendingRequests.delete(response.id)

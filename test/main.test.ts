@@ -223,7 +223,7 @@ describe("peer", () => {
     }
   })
 
-  it("should send general error on not existing request response", () => {
+  it("should not answer a response for a not existing request", () => {
     const serverChannel = new ManagedChannel()
     const server = new Peer(serverChannel)
     const clientChannel = new ManagedChannel()
@@ -237,7 +237,7 @@ describe("peer", () => {
     })
     jest.advanceTimersByTime(2)
     jest.advanceTimersByTime(2)
-    expect(generalErrorHandler).toHaveBeenCalledTimes(1)
+    expect(generalErrorHandler).not.toHaveBeenCalled()
   })
 })
 

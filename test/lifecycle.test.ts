@@ -1,10 +1,5 @@
 import { ObjectDisposedException } from "@tioniq/disposiq"
-import {
-  ConnectionClosedException,
-  Errors,
-  INVALID_REQUEST,
-  Peer,
-} from "../src"
+import { ConnectionClosedException, Errors, Peer } from "../src"
 import { createLogger, flush, TestChannel } from "./helpers"
 
 describe("lifecycle", () => {
@@ -146,20 +141,14 @@ describe("lifecycle", () => {
     await expect(promise).rejects.toBeInstanceOf(ConnectionClosedException)
   })
 
-  it("answers a response for an unknown request with an invalid request error", async () => {
+  it("logs a response for an unknown request without answering it", async () => {
     const channel = new TestChannel()
     const logger = createLogger()
     new Peer(channel, { logger })
     channel.receive({ jsonrpc: "2.0", id: 42, result: 1 })
     channel.receive({ jsonrpc: "2.0", id: 43, error: Errors.internalError })
     await flush()
-    expect(channel.sentMessages).toHaveLength(2)
-    for (const message of channel.sentMessages) {
-      expect(message).toMatchObject({
-        id: null,
-        error: { code: INVALID_REQUEST },
-      })
-    }
+    expect(channel.sent).toHaveLength(0)
     expect(logger.error).toHaveBeenCalledWith("Request 42 not found")
     expect(logger.error).toHaveBeenCalledWith("Request 43 not found")
   })
