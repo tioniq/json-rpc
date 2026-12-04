@@ -430,7 +430,7 @@ export class Peer implements IDisposable {
     }
     this._disposables.throwIfDisposed()
     this._checkConnection()
-    this._tracer.outcomeError.start(
+    const result = this._tracer.outcomeError.start(
       {
         peer: this,
         error: error,
@@ -442,6 +442,15 @@ export class Peer implements IDisposable {
           id: requestId,
         }),
     )
+    if (result instanceof Promise) {
+      result.catch((e: unknown) => {
+        this._logger.error("Failed to send error", {
+          error,
+          requestId,
+          exception: e,
+        })
+      })
+    }
   }
 
   /**
