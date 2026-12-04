@@ -1,4 +1,4 @@
-import { EventDispatcher, EventObserver } from "@tioniq/eventiq"
+import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import {
   DisposableAction,
   DisposableStore,
@@ -129,19 +129,22 @@ export class Peer implements IDisposable {
   /**
    * @internal
    */
-  private readonly _onClose = new EventDispatcher()
+  private readonly _onClose = new EventSafeDispatcher()
   /**
    * @internal
    */
-  private readonly _onOpen = new EventDispatcher()
+  private readonly _onOpen = new EventSafeDispatcher()
   /**
    * @internal
    */
-  private readonly _onGeneralError = new EventDispatcher<rpc.Error>()
+  private readonly _onGeneralError = new EventSafeDispatcher<rpc.Error>()
   /**
    * @internal
    */
-  private readonly _onNotification = new Map<string, EventDispatcher<unknown>>()
+  private readonly _onNotification = new Map<
+    string,
+    EventSafeDispatcher<unknown>
+  >()
   /**
    * @internal
    */
@@ -619,7 +622,7 @@ export class Peer implements IDisposable {
   ): Disposiq {
     let dispatcher = this._onNotification.get(method)
     if (dispatcher === undefined) {
-      dispatcher = new EventDispatcher<unknown>()
+      dispatcher = new EventSafeDispatcher<unknown>()
       this._onNotification.set(method, dispatcher)
     }
     const methodDispatcher = dispatcher
@@ -639,7 +642,9 @@ export class Peer implements IDisposable {
    * @internal
    */
   private _handleGeneralError(error: rpc.Error) {
-    this._onGeneralError.dispatch(error)
+    this._onGeneralError.dispatch(error, (e) =>
+      this._logger.error("General error listener failed", e),
+    )
   }
 
   /**
@@ -657,7 +662,12 @@ export class Peer implements IDisposable {
           this._logger.debug("Unhandled notification", notification.method)
           return
         }
-        dispatcher.dispatch(notification.params)
+        dispatcher.dispatch(notification.params, (e) =>
+          this._logger.error("Notification listener failed", {
+            method: notification.method,
+            error: e,
+          }),
+        )
       },
     )
   }
@@ -725,7 +735,9 @@ export class Peer implements IDisposable {
     }
     this._closed = true
     this._unansweredRequests.clear()
-    this._onClose.dispatch()
+    this._onClose.dispatch(undefined, (e) =>
+      this._logger.error("Close listener failed", e),
+    )
     if (this._pendingRequests.size == 0) {
       return
     }
@@ -744,7 +756,9 @@ export class Peer implements IDisposable {
       return
     }
     this._closed = false
-    this._onOpen.dispatch()
+    this._onOpen.dispatch(undefined, (e) =>
+      this._logger.error("Open listener failed", e),
+    )
   }
 }
 
