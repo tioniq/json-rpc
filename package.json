@@ -44,14 +44,14 @@
     "@tioniq/eventiq": "^1.4.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^1.9.4",
+    "@biomejs/biome": "^2.6.10",
     "@types/jest": "^30.0.0",
-    "@types/node": "^22.15.3",
+    "@types/node": "^26.6.11",
     "jest": "^30.5.2",
-    "jsr": "^0.13.5",
+    "jsr": "^0.14.3",
     "ts-jest": "^29.4.15",
-    "tsup": "^8.5.0",
-    "typescript": "^5.9.3"
+    "tsup": "^9.0.0",
+    "typescript": "^6.0.3"
   },
   "author": {
     "email": "timoniann@gmail.com",
