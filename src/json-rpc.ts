@@ -388,9 +388,12 @@ export class Peer implements IDisposable {
   }
 
   /**
-   * Send a notification with the method and specified params
-   * @param method
-   * @param params
+   * Send a notification with the method and specified params. A notification
+   * is not confirmed: if the channel fails to send it asynchronously, the
+   * failure is reported to the logger only
+   * @param method notification method
+   * @param params notification payload
+   * @throws ConnectionClosedException when the connection is closed
    */
   sendNotification(method: string, params?: unknown): void {
     this._disposables.throwIfDisposed()
@@ -399,13 +402,21 @@ export class Peer implements IDisposable {
       method: method,
       params: params,
     }
-    this._tracer.outcomeNotification.start(
+    const result = this._tracer.outcomeNotification.start(
       {
         peer: this,
         notification: notification,
       },
       () => this._sendMessage(notification),
     )
+    if (result instanceof Promise) {
+      result.catch((e: unknown) => {
+        this._logger.error("Failed to send notification", {
+          notification,
+          error: e,
+        })
+      })
+    }
   }
 
   /**
