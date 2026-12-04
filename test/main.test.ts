@@ -4,9 +4,9 @@ import {
   type Channel,
   type ChannelMinimal,
   ConnectionClosedException,
+  isRpcError,
   METHOD_NOT_FOUND,
   Peer,
-  isRpcError,
 } from "../src"
 
 describe("peer", () => {

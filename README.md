@@ -32,7 +32,9 @@ import { EventDispatcher } from "@tioniq/eventiq"
 
 function webSocketChannel(socket: WebSocket): ChannelMinimal<string> {
   const onMessage = new EventDispatcher<string>()
-  socket.addEventListener("message", (event) => onMessage.dispatch(String(event.data)))
+  socket.addEventListener("message", (event) =>
+    onMessage.dispatch(String(event.data)),
+  )
   return {
     onMessage,
     send(message) {
@@ -154,18 +156,18 @@ console.log(await client.sendRequest("echo", "hello")) // "hello"
 
 ## Options
 
-| Option                     | Default          | Description                                                                                          |
-|----------------------------|------------------|------------------------------------------------------------------------------------------------------|
-| `id`                       | random UUID      | Peer identifier, useful in logs                                                                      |
-| `logger`                   | no-op            | Receives the peer's diagnostics (`error`, `warn`, `info`, `debug`). Pass `console` while developing |
-| `serializer`               | `JSON.stringify` | Turns a message into a string; may return a promise                                                  |
-| `deserializer`             | `JSON.parse`     | Turns a string into a message; may return a promise                                                  |
-| `batchDelay`               | none             | Collect outgoing messages for this many milliseconds and send them as one JSON array                |
-| `includeVersion`           | `true`           | Add `"jsonrpc": "2.0"` to outgoing messages                                                          |
-| `checkIncomingVersion`     | `false`          | Answer incoming messages without `"jsonrpc": "2.0"` with an "Invalid request" error                  |
-| `closeChannelOnDispose`    | `false`          | Close the channel when the peer is disposed                                                          |
-| `exceptionDetailsProvider` | none             | Maps an exception thrown by a request handler to the `data` of the error response                    |
-| `timeProvider`             | `performance.now`| Clock used by the tracer                                                                             |
+| Option                     | Default           | Description                                                                                         |
+| -------------------------- | ----------------- | --------------------------------------------------------------------------------------------------- |
+| `id`                       | random UUID       | Peer identifier, useful in logs                                                                     |
+| `logger`                   | no-op             | Receives the peer's diagnostics (`error`, `warn`, `info`, `debug`). Pass `console` while developing |
+| `serializer`               | `JSON.stringify`  | Turns a message into a string; may return a promise                                                 |
+| `deserializer`             | `JSON.parse`      | Turns a string into a message; may return a promise                                                 |
+| `batchDelay`               | none              | Collect outgoing messages for this many milliseconds and send them as one JSON array                |
+| `includeVersion`           | `true`            | Add `"jsonrpc": "2.0"` to outgoing messages                                                         |
+| `checkIncomingVersion`     | `false`           | Answer incoming messages without `"jsonrpc": "2.0"` with an "Invalid request" error                 |
+| `closeChannelOnDispose`    | `false`           | Close the channel when the peer is disposed                                                         |
+| `exceptionDetailsProvider` | none              | Maps an exception thrown by a request handler to the `data` of the error response                   |
+| `timeProvider`             | `performance.now` | Clock used by the tracer                                                                            |
 
 ## Tracing
 
@@ -174,7 +176,11 @@ incoming requests and notifications, with timings and results:
 
 ```typescript
 peer.tracer.outcomeRequest.onEnd.subscribe((e) => {
-  console.debug(e.request.method, `${e.endTime - e.startTime}ms`, e.exception ?? e.result)
+  console.debug(
+    e.request.method,
+    `${e.endTime - e.startTime}ms`,
+    e.exception ?? e.result,
+  )
 })
 ```
 

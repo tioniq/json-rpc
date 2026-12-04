@@ -1,5 +1,5 @@
 import { PARSE_ERROR, Peer } from "../src"
-import { TestChannel, createLogger, flush } from "./helpers"
+import { createLogger, flush, TestChannel } from "./helpers"
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))

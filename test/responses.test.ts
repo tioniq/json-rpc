@@ -1,5 +1,5 @@
 import { INVALID_REQUEST, Peer, SERVER_ERROR } from "../src"
-import { TestChannel, createLogger, flush } from "./helpers"
+import { createLogger, flush, TestChannel } from "./helpers"
 
 describe("responses", () => {
   it("settles a request answered with a null result", async () => {

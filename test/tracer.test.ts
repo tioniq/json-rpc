@@ -5,7 +5,7 @@ import {
   Peer,
   type Tracer,
 } from "../src"
-import { TestChannel, flush } from "./helpers"
+import { flush, TestChannel } from "./helpers"
 
 function linkedPeers() {
   const serverChannel = new TestChannel()

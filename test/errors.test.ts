@@ -1,18 +1,18 @@
 import {
   ConnectionClosedException,
   Errors,
+  errorName,
   INTERNAL_ERROR,
   INVALID_PARAMS,
   INVALID_REQUEST,
+  isRpcError,
   METHOD_NOT_FOUND,
   PARSE_ERROR,
   Peer,
   RpcException,
   SERVER_ERROR,
-  errorName,
-  isRpcError,
 } from "../src"
-import { TestChannel, flush } from "./helpers"
+import { flush, TestChannel } from "./helpers"
 
 describe("error codes", () => {
   it("uses the codes of the specification", () => {

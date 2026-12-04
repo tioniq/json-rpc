@@ -13,13 +13,13 @@ import { RpcMessageReceiver } from "./receiver.ts"
 import { RpcMessageSender } from "./sender.ts"
 import { defaultTimeProvider } from "./time/default-time-provider.ts"
 import type { TimeProvider } from "./time/time-provider.ts"
-import { TracerImpl } from "./tracer/tracer-impl.ts"
 import type { Tracer } from "./tracer/tracer.ts"
+import { TracerImpl } from "./tracer/tracer-impl.ts"
 import type * as rpc from "./types.ts"
 import type { RequestId } from "./types.ts"
 import {
-  type PromiseOrValue,
   handlePromiseOrValueFunction,
+  type PromiseOrValue,
   runPromiseOrValue,
 } from "./utils/async.ts"
 import { Completer } from "./utils/completer.ts"

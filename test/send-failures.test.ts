@@ -1,5 +1,5 @@
 import { Peer } from "../src"
-import { TestChannel, createLogger } from "./helpers"
+import { createLogger, TestChannel } from "./helpers"
 
 function waitForRejectionTracking(): Promise<void> {
   // Node reports unhandled rejections after the microtask queue drains

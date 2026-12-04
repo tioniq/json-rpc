@@ -1,5 +1,5 @@
 import { ConnectionClosedException, Errors, Peer } from "../src"
-import { TestChannel, createLogger } from "./helpers"
+import { createLogger, TestChannel } from "./helpers"
 
 describe("listeners that throw", () => {
   it("keep delivering notifications to every listener", () => {

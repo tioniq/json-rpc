@@ -5,7 +5,7 @@ import {
   INVALID_REQUEST,
   Peer,
 } from "../src"
-import { TestChannel, createLogger, flush } from "./helpers"
+import { createLogger, flush, TestChannel } from "./helpers"
 
 describe("lifecycle", () => {
   describe("closeChannelOnDispose", () => {

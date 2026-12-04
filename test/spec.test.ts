@@ -1,5 +1,5 @@
 import { Errors, INVALID_REQUEST, PARSE_ERROR, Peer } from "../src"
-import { TestChannel, createLogger, flush } from "./helpers"
+import { createLogger, flush, TestChannel } from "./helpers"
 
 describe("JSON-RPC 2.0 compliance", () => {
   it("answers a parse error with a null id", async () => {
