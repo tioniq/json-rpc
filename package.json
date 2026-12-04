@@ -41,7 +41,7 @@
   },
   "dependencies": {
     "@tioniq/disposiq": "^1.5.1",
-    "@tioniq/eventiq": "^1.4.0"
+    "@tioniq/eventiq": "^1.4.1"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",

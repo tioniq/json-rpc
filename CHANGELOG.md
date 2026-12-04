@@ -59,7 +59,7 @@ All notable changes to this package are documented in this file. The format is b
 
 ### Dependencies
 
-- `@tioniq/eventiq` ^1.3.2 → ^1.4.0 and `@tioniq/disposiq` ^1.3.5 → ^1.5.1.
+- `@tioniq/eventiq` ^1.3.2 → ^1.4.1 (a subscriber that throws no longer stops later notifications) and `@tioniq/disposiq` ^1.3.5 → ^1.5.1.
 - Development tooling: biome 1.9.4 → 2.6.10 (configuration migrated), jest 30.2.0 → 30.5.2, ts-jest 29.4.5 →
   29.4.15, `@types/jest` 29.5.14 → 30.0.0, `@types/node` 22.15.3 → 26.6.11, tsup 8.5.0 → 9.0.0, typescript
   5.9.3 → 6.0.3 and jsr 0.13.5 → 0.14.3. TypeScript 7 is not used yet: it ships without the JavaScript compiler API
