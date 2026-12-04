@@ -23,6 +23,12 @@ All notable changes to this package are documented in this file. The format is b
 
 - A response with `"result": null`, or without `result`, now settles the pending request with `null`. It used to be
   reported as an invalid request and the request never settled.
+- A response that answers a pending request with a malformed `error` member (for example `"error": "boom"`) now
+  rejects that request with `{ code: -32603, message: "Invalid error object", data: <the original error> }`. It used
+  to be reported as an invalid request and the request never settled. Without a matching pending request, or
+  without an id, it is still reported as an invalid request.
+- A response or error response for an unknown request id is no longer answered with an "Invalid request" error
+  (JSON-RPC 2.0 never answers responses); it is logged only.
 - Subscribing to many distinct notification methods no longer grows the peer: a method's dispatcher is removed when
   its last subscriber leaves.
 - A channel whose `send` rejects no longer causes an unhandled rejection from `sendNotification` or `sendError`
