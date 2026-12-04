@@ -40,8 +40,8 @@
     "run:publish": "npm run run:publish:npm && npm run run:publish:jsr"
   },
   "dependencies": {
-    "@tioniq/disposiq": "^1.3.5",
-    "@tioniq/eventiq": "^1.3.2"
+    "@tioniq/disposiq": "^1.5.1",
+    "@tioniq/eventiq": "^1.4.0"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
