@@ -20,6 +20,14 @@ export interface InvalidRequestEvent {
   error: unknown
 }
 
+/**
+ * A response with an id whose error member is not a valid error object
+ */
+export interface InvalidErrorResponseEvent {
+  id: rpc.RequestId
+  response: { error?: unknown }
+}
+
 type MessageObject = {
   id?: rpc.RequestId | null
   method?: string
@@ -37,6 +45,8 @@ export class RpcMessageReceiver extends Disposable {
   private readonly _onInvalidRequest =
     new EventDispatcher<InvalidRequestEvent>()
   private readonly _onGeneralError = new EventDispatcher<rpc.Error>()
+  private readonly _onInvalidErrorResponse =
+    new EventDispatcher<InvalidErrorResponseEvent>()
   private readonly _onRequestError = new EventDispatcher<{
     id: rpc.RequestId
     error: rpc.Error
@@ -65,6 +75,10 @@ export class RpcMessageReceiver extends Disposable {
 
   get onGeneralError(): EventObserver<rpc.Error> {
     return this._onGeneralError
+  }
+
+  get onInvalidErrorResponse(): EventObserver<InvalidErrorResponseEvent> {
+    return this._onInvalidErrorResponse
   }
 
   get onRequestError(): EventObserver<{ id: rpc.RequestId; error: rpc.Error }> {
@@ -175,6 +189,11 @@ export class RpcMessageReceiver extends Disposable {
     const error = data.error
     if (error != undefined) {
       if (!isRpcError(error)) {
+        if (id != null) {
+          // The peer decides: it may settle a pending request with this id
+          this._onInvalidErrorResponse.dispatch({ id, response: data })
+          return
+        }
         this._onInvalidRequest.dispatch({
           request: data,
           error: new Error("Error object is invalid"),

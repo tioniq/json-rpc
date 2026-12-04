@@ -6,10 +6,15 @@ import {
 } from "@tioniq/disposiq"
 import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import type { Channel } from "./channel.ts"
+import { INTERNAL_ERROR } from "./error-codes.ts"
 import { ConnectionClosedException, Errors } from "./errors.ts"
 import type { Logger } from "./logger/logger.ts"
 import { noopLogger } from "./logger/noop-logger.ts"
-import { RpcMessageReceiver } from "./receiver.ts"
+import {
+  type InvalidErrorResponseEvent,
+  type InvalidRequestEvent,
+  RpcMessageReceiver,
+} from "./receiver.ts"
 import { RpcMessageSender } from "./sender.ts"
 import { defaultTimeProvider } from "./time/default-time-provider.ts"
 import type { TimeProvider } from "./time/time-provider.ts"
@@ -233,18 +238,12 @@ export class Peer implements IDisposable {
         this._logger.error("Failed to parse message", e)
         this.sendError(Errors.parseError)
       }),
-      this._receiver.onInvalidRequest.subscribe((e) => {
-        this._logger.error("Invalid request", e)
-        this.sendError({
-          ...Errors.invalidRequest,
-          data: {
-            details:
-              (e.error as { message: string })?.message ??
-              e.error?.toString() ??
-              "Unknown",
-          },
-        })
-      }),
+      this._receiver.onInvalidRequest.subscribe((e) =>
+        this._handleInvalidRequest(e),
+      ),
+      this._receiver.onInvalidErrorResponse.subscribe((e) =>
+        this._handleInvalidErrorResponse(e),
+      ),
     )
     this._disposables.add(
       this._receiver.onGeneralError.subscribe((e) =>
@@ -676,6 +675,49 @@ export class Peer implements IDisposable {
         )
       },
     )
+  }
+
+  /**
+   * @internal
+   */
+  private _handleInvalidRequest(e: InvalidRequestEvent) {
+    this._logger.error("Invalid request", e)
+    this.sendError({
+      ...Errors.invalidRequest,
+      data: {
+        details:
+          (e.error as { message: string })?.message ??
+          e.error?.toString() ??
+          "Unknown",
+      },
+    })
+  }
+
+  /**
+   * An error response whose error member is malformed still settles the
+   * pending request it answers, with an internal error carrying the original
+   * value. Without a pending request it is an invalid message
+   * @internal
+   */
+  private _handleInvalidErrorResponse(e: InvalidErrorResponseEvent) {
+    const completer = this._pendingRequests.get(e.id)
+    if (completer === undefined) {
+      this._handleInvalidRequest({
+        request: e.response,
+        error: new Error("Error object is invalid"),
+      })
+      return
+    }
+    this._logger.error(
+      `Request ${e.id} answered with an invalid error object`,
+      e.response,
+    )
+    this._pendingRequests.delete(e.id)
+    completer.completeError({
+      code: INTERNAL_ERROR,
+      message: "Invalid error object",
+      data: e.response.error,
+    } satisfies rpc.Error)
   }
 
   /**
