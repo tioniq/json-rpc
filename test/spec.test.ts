@@ -45,4 +45,30 @@ describe("JSON-RPC 2.0 compliance", () => {
     expect(listener).toHaveBeenCalledWith(Errors.parseError)
     expect(channel.sent).toHaveLength(0)
   })
+
+  it("accepts messages without a version by default", async () => {
+    const channel = new TestChannel()
+    const peer = new Peer(channel)
+    const promise = peer.sendRequest("test")
+    channel.receive({ id: 1, result: "ok" })
+    await expect(promise).resolves.toBe("ok")
+  })
+
+  it("rejects messages without version 2.0 when checkIncomingVersion is set", async () => {
+    const channel = new TestChannel()
+    const logger = createLogger()
+    const peer = new Peer(channel, { checkIncomingVersion: true, logger })
+    const listener = jest.fn()
+    peer.onNotification("ping").subscribe(listener)
+    channel.receive({ method: "ping" })
+    channel.receive({ jsonrpc: "1.0", method: "ping" })
+    channel.receive({ jsonrpc: "2.0", method: "ping" })
+    await flush()
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(channel.sentMessages).toHaveLength(2)
+    for (const message of channel.sentMessages) {
+      expect(message.error.code).toBe(INVALID_REQUEST)
+      expect(message.error.data.details).toBe("Invalid JSON-RPC version")
+    }
+  })
 })
