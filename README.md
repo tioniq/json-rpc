@@ -1,12 +1,14 @@
-# Json-RPC 2.0 Implementation
+# JSON-RPC 2.0 duplex peer
 
 ![npm version](https://img.shields.io/npm/v/@tioniq/json-rpc)
 [![npm bundle size](https://img.shields.io/bundlephobia/minzip/@tioniq/json-rpc)](https://bundlephobia.com/package/@tioniq/json-rpc)
 ![tree-shakeable](https://badgen.net/bundlephobia/tree-shaking/@tioniq/json-rpc)
 ![license](https://img.shields.io/npm/l/@tioniq/json-rpc)
 
-Easy to use and lightweight JSON-RPC 2.0 implementation for Node.js and browser. The same implementation can be used on
-both sides.
+A small [JSON-RPC 2.0](https://www.jsonrpc.org/specification) implementation for Node.js and browsers. A `Peer`
+is both a client and a server: each side of a connection can send requests and notifications to the other and
+answer the other side's requests. It works over anything that can carry strings, such as a WebSocket, a
+`MessagePort`, a worker or an in-memory pipe.
 
 ## Installation
 
@@ -14,63 +16,178 @@ both sides.
 npm install @tioniq/json-rpc
 ```
 
+or from [JSR](https://jsr.io/@tioniq/json-rpc):
+
+```bash
+npx jsr add @tioniq/json-rpc
+```
+
+## Channels
+
+A peer talks through a `Channel<string>`. The minimal channel has an `onMessage` event and a `send` method:
+
+```typescript
+import type { ChannelMinimal } from "@tioniq/json-rpc"
+import { EventDispatcher } from "@tioniq/eventiq"
+
+function webSocketChannel(socket: WebSocket): ChannelMinimal<string> {
+  const onMessage = new EventDispatcher<string>()
+  socket.addEventListener("message", (event) => onMessage.dispatch(String(event.data)))
+  return {
+    onMessage,
+    send(message) {
+      socket.send(message)
+    },
+  }
+}
+```
+
+A channel may also implement the optional `ClosableChannel` members: `onClose`, `onOpen`, `isOpen`, `close()`
+and `open()`. When `onClose` fires, the peer rejects its pending requests with `ConnectionClosedException` and
+refuses to send until `onOpen` fires.
+
 ## Usage
 
-### Server example
+### Serving requests
 
 ```typescript
-import { Peer } from '@tioniq/json-rpc';
-import { ChannelMinimal } from './channel';
-import { EventDispatcher } from '@tioniq/eventiq';
+import { Errors, Peer, RpcException } from "@tioniq/json-rpc"
 
-const socket = /* Your socket implementation */ null;
+const peer = new Peer(webSocketChannel(socket))
 
-const messageDispatcher = new EventDispatcher<string>();
+// The handler gets the params, the request id and the method name.
+// Its return value (or the value its promise resolves with) is the result.
+peer.setRequestHandler("sum", (params) => {
+  const [a, b] = params as [number, number]
+  return a + b
+})
 
-socket.on('message', (message: string) => {
-  messageDispatcher.dispatch(message);
-});
-
-const channel: ChannelMinimal<string> = {
-  onMessage: messageDispatcher,
-
-  send(message: string) {
-    return socket.send(message);
+// Throw an RpcException to answer with a specific error object
+peer.setRequestHandler("user.get", async (params) => {
+  const user = await findUser(params)
+  if (!user) {
+    throw new RpcException({ ...Errors.invalidParams, data: "Unknown user" })
   }
-};
-const rpcPeer = new Peer(channel);
-
-// Register a method
-rpcPeer.setRequestHandler('sum', (a: number, b: number) => a + b);
-
+  return user
+})
 ```
 
-### Client example
+- A handler that returns `undefined` answers with `"result": null`.
+- Any other exception is answered with a `-32000` "Server error". Set the `exceptionDetailsProvider` option to put
+  details of the exception into the error's `data`.
+- A request for a method without a handler is answered with `-32601` "Method not found".
+- `setRequestHandler` returns a disposable that removes the handler.
+- A handler may answer the request itself with `peer.sendResponse()` or `peer.sendError()` before it returns; the peer
+  then sends nothing more for that request.
+
+### Sending requests
 
 ```typescript
-import { Peer } from '@tioniq/json-rpc';
-import { ChannelMinimal } from './channel';
-import { EventDispatcher } from '@tioniq/eventiq';
+import { ConnectionClosedException, isRpcError } from "@tioniq/json-rpc"
 
-const socket = /* Your socket implementation */ null;
-
-const messageDispatcher = new EventDispatcher<string>();
-
-socket.on('message', (message: string) => {
-  messageDispatcher.dispatch(message);
-});
-
-const channel: ChannelMinimal<string> = {
-  onMessage: messageDispatcher,
-
-  send(message: string) {
-    return socket.send(message);
+try {
+  const result = await peer.sendRequest("sum", [1, 2])
+  console.log(result) // 3
+} catch (e) {
+  if (isRpcError(e)) {
+    // The other side answered with an error object: { code, message, data? }
+    console.error(e.code, e.message, e.data)
+  } else if (e instanceof ConnectionClosedException) {
+    // The connection closed before the answer arrived
   }
-};
-const rpcPeer = new Peer(channel);
-
-// Send request
-const result = await rpcPeer.sendRequest('sum', [1, 2]);
-console.log(result); // 3
-
+}
 ```
+
+A response with `"result": null` (or, from lenient peers, without `result`) resolves with `null`.
+
+### Notifications
+
+```typescript
+// Subscribe; the returned disposable unsubscribes
+const subscription = peer.onNotification("chat.message").subscribe((params) => {
+  console.log("message", params)
+})
+
+peer.sendNotification("chat.typing", { user: "alice" })
+
+subscription.dispose()
+```
+
+Notifications are never answered. A failure to send one asynchronously is reported to the logger only.
+
+### Errors not tied to a request
+
+Errors without a request id, such as a parse error the other side reports, arrive on `onGeneralError`:
+
+```typescript
+peer.onGeneralError.subscribe((error) => console.error("peer error", error))
+```
+
+### Closing
+
+- `peer.close()` closes the channel (when the channel has `close()`).
+- `peer.dispose()` detaches the peer from the channel and rejects pending requests with `ConnectionClosedException`.
+  With `closeChannelOnDispose: true` it also closes the channel.
+- `peer.onClose` fires once, when the channel closes or the peer is disposed.
+
+### Trying it in memory
+
+```typescript
+import { type ChannelMinimal, Peer } from "@tioniq/json-rpc"
+import { EventDispatcher } from "@tioniq/eventiq"
+
+function pipe(): [ChannelMinimal<string>, ChannelMinimal<string>] {
+  const a = new EventDispatcher<string>()
+  const b = new EventDispatcher<string>()
+  return [
+    { onMessage: a, send: (m) => b.dispatch(m) },
+    { onMessage: b, send: (m) => a.dispatch(m) },
+  ]
+}
+
+const [left, right] = pipe()
+const server = new Peer(left)
+const client = new Peer(right)
+server.setRequestHandler("echo", (params) => params)
+console.log(await client.sendRequest("echo", "hello")) // "hello"
+```
+
+## Options
+
+| Option                     | Default          | Description                                                                                          |
+|----------------------------|------------------|------------------------------------------------------------------------------------------------------|
+| `id`                       | random UUID      | Peer identifier, useful in logs                                                                      |
+| `logger`                   | no-op            | Receives the peer's diagnostics (`error`, `warn`, `info`, `debug`). Pass `console` while developing |
+| `serializer`               | `JSON.stringify` | Turns a message into a string; may return a promise                                                  |
+| `deserializer`             | `JSON.parse`     | Turns a string into a message; may return a promise                                                  |
+| `batchDelay`               | none             | Collect outgoing messages for this many milliseconds and send them as one JSON array                |
+| `includeVersion`           | `true`           | Add `"jsonrpc": "2.0"` to outgoing messages                                                          |
+| `checkIncomingVersion`     | `false`          | Answer incoming messages without `"jsonrpc": "2.0"` with an "Invalid request" error                  |
+| `closeChannelOnDispose`    | `false`          | Close the channel when the peer is disposed                                                          |
+| `exceptionDetailsProvider` | none             | Maps an exception thrown by a request handler to the `data` of the error response                    |
+| `timeProvider`             | `performance.now`| Clock used by the tracer                                                                             |
+
+## Tracing
+
+`peer.tracer` exposes start and end events for outgoing requests, notifications, responses and errors and for
+incoming requests and notifications, with timings and results:
+
+```typescript
+peer.tracer.outcomeRequest.onEnd.subscribe((e) => {
+  console.debug(e.request.method, `${e.endTime - e.startTime}ms`, e.exception ?? e.result)
+})
+```
+
+## Protocol notes
+
+- Incoming messages are classified by structure: a string `method` makes a request (with an `id`) or a notification
+  (without one); otherwise an `id` with `error` is an error response and an `id` alone is a success response.
+- Malformed JSON is answered with `-32700` "Parse error" and malformed messages, empty batches and ids that are not a
+  string, a number or null with `-32600` "Invalid request"; both carry `"id": null`.
+- Incoming batches (JSON arrays) are processed message by message. The answers to a batch are sent as individual
+  messages, or as one array when `batchDelay` is set.
+- An incoming request with `"id": null` is treated as a notification.
+
+## License
+
+[MIT](./LICENSE)
