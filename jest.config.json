@@ -9,9 +9,13 @@
     "**/*.test.ts",
     "**/*.spec.ts"
   ],
+  "collectCoverageFrom": [
+    "src/**/*.ts"
+  ],
   "coverageReporters": [
     "lcov",
-    "json-summary"
+    "json-summary",
+    "text-summary"
   ],
   "transform": {
     "^.+\\.(ts|tsx)$": "ts-jest"
