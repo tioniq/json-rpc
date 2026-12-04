@@ -1,4 +1,4 @@
-import { EventDispatcher, type EventObserver } from "@tioniq/eventiq"
+import { EventDispatcher, EventObserver } from "@tioniq/eventiq"
 import {
   DisposableAction,
   DisposableStore,
@@ -24,6 +24,8 @@ import { defaultTimeProvider } from "./time/default-time-provider.ts"
 import { TracerImpl } from "./tracer/tracer-impl.ts"
 import { RpcMessageSender } from "./sender.ts"
 import { RpcMessageReceiver } from "./receiver.ts"
+
+type NotificationListener = (params: unknown) => void
 
 export type Deserializer = (data: string) => PromiseOrValue<unknown>
 export type Serializer = (data: unknown) => PromiseOrValue<string>
@@ -463,16 +465,15 @@ export class Peer implements IDisposable {
   }
 
   /**
-   * Get an event observer for the specific method
+   * Get an event observer for the specific method. The peer keeps per-method
+   * state only while the method has subscribers, so subscribing to many
+   * short-lived method names does not grow the peer
    * @param method notification method
    */
   onNotification(method: string): EventObserver<unknown> {
-    let dispatcher = this._onNotification.get(method)
-    if (dispatcher === undefined) {
-      dispatcher = new EventDispatcher<unknown>()
-      this._onNotification.set(method, dispatcher)
-    }
-    return dispatcher
+    return new NotificationObserver((action) =>
+      this._subscribeNotification(method, action),
+    )
   }
 
   /**
@@ -582,6 +583,33 @@ export class Peer implements IDisposable {
     if (this._closed) {
       throw new ConnectionClosedException()
     }
+  }
+
+  /**
+   * Subscribe to the notification method. The dispatcher of the method lives
+   * only while it has subscribers
+   * @internal
+   */
+  private _subscribeNotification(
+    method: string,
+    action: NotificationListener,
+  ): Disposiq {
+    let dispatcher = this._onNotification.get(method)
+    if (dispatcher === undefined) {
+      dispatcher = new EventDispatcher<unknown>()
+      this._onNotification.set(method, dispatcher)
+    }
+    const methodDispatcher = dispatcher
+    const subscription = methodDispatcher.subscribe(action)
+    return new DisposableAction(() => {
+      subscription.dispose()
+      if (
+        !methodDispatcher.hasSubscriptions &&
+        this._onNotification.get(method) === methodDispatcher
+      ) {
+        this._onNotification.delete(method)
+      }
+    })
   }
 
   /**
@@ -726,6 +754,24 @@ export type JsonRpcMessage =
 
 export function isRpcError(e: unknown): e is rpc.Error {
   return typeof e === 'object' && e !== null && 'code' in e && 'message' in e && typeof e.code === 'number' && typeof e.message === 'string'
+}
+
+/**
+ * The observer returned by {@link Peer.onNotification}. It holds no state: every
+ * subscription goes to the dispatcher the peer keeps for the method while the
+ * method has subscribers
+ */
+class NotificationObserver extends EventObserver<unknown> {
+  private readonly _subscribe: (action: NotificationListener) => Disposiq
+
+  constructor(subscribe: (action: NotificationListener) => Disposiq) {
+    super()
+    this._subscribe = subscribe
+  }
+
+  override subscribe(action: NotificationListener): Disposiq {
+    return this._subscribe(action)
+  }
 }
 
 function noop() {}
