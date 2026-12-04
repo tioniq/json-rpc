@@ -147,6 +147,11 @@ export class Peer implements IDisposable {
     Completer<unknown>
   >()
   /**
+   * Ids of incoming requests that have not been answered yet
+   * @internal
+   */
+  private readonly _unansweredRequests = new Set<rpc.RequestId>()
+  /**
    * @internal
    */
   private readonly _requestHandlers = new Map<
@@ -407,6 +412,9 @@ export class Peer implements IDisposable {
    * @param requestId if provided the error will associate with the request, otherwise - it will be sent as a general error
    */
   sendError(error: rpc.Error, requestId?: rpc.RequestId | undefined): void {
+    if (requestId !== undefined) {
+      this._unansweredRequests.delete(requestId)
+    }
     this._disposables.throwIfDisposed()
     this._checkConnection()
     this._tracer.outcomeError.start(
@@ -428,6 +436,7 @@ export class Peer implements IDisposable {
    * @param response response data. The request id and the result must be provided
    */
   sendResponse(response: rpc.Response): void {
+    this._unansweredRequests.delete(response.id)
     this._disposables.throwIfDisposed()
     this._checkConnection()
     handlePromiseOrValueFunction(
@@ -467,9 +476,14 @@ export class Peer implements IDisposable {
   }
 
   /**
-   * Set request handler for the method. If the handler returns an undefined
-   * value, the response will not be sent and the handler MUST send the
-   * response manually, see {@link sendResponse}, {@link sendError}.
+   * Set request handler for the method. The value returned by the handler (or
+   * the value its promise resolves with) is sent as the response result; an
+   * `undefined` value is sent as `null`. A thrown error (or a rejected promise)
+   * is sent as an error response.
+   *
+   * The handler may also answer the request itself with {@link sendResponse}
+   * or {@link sendError} before it returns (or before its promise settles); in
+   * that case no further response is sent for the request.
    * @param method request method
    * @param handler request handler
    * @returns disposable object that will unset the handler on dispose
@@ -498,12 +512,16 @@ export class Peer implements IDisposable {
               runPromiseOrValue(
                 () => handler(request, requestId, method),
                 (response) => {
-                  if (response === undefined) {
+                  if (
+                    response === undefined &&
+                    !this._unansweredRequests.has(requestId)
+                  ) {
+                    // Already answered by the handler itself
                     return
                   }
                   this.sendResponse({
                     id: requestId,
-                    result: response,
+                    result: response ?? null,
                   })
                 },
                 (e) => {
@@ -643,6 +661,7 @@ export class Peer implements IDisposable {
       this.sendError(Errors.methodNotFound, request.id)
       return
     }
+    this._unansweredRequests.add(request.id)
     handler(request.params, request.id, request.method)
   }
 
@@ -654,6 +673,7 @@ export class Peer implements IDisposable {
       return
     }
     this._closed = true
+    this._unansweredRequests.clear()
     this._onClose.dispatch()
     if (this._pendingRequests.size == 0) {
       return

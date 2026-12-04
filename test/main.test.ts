@@ -150,12 +150,11 @@ describe("peer", () => {
     const channel = new ManagedChannel()
     const server = new Peer(channel)
     server.setRequestHandler("test", async (_, requestId) => {
-      setTimeout(() => {
-        server.sendResponse({
-          id: requestId,
-          result: { success: true },
-        })
-      }, 1)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      server.sendResponse({
+        id: requestId,
+        result: { success: true },
+      })
     })
     const clientChannel = new ManagedChannel()
     bindChannels(channel, clientChannel)

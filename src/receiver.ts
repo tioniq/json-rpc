@@ -142,6 +142,23 @@ export class RpcMessageReceiver extends Disposable {
       }
     }
     const id = data.id
+    const method = data.method
+    if (method != undefined) {
+      if (typeof method !== "string") {
+        this._onInvalidRequest.dispatch({
+          request: data,
+          error: new Error("Method is not a string"),
+        })
+        return
+      }
+      const params = data.params
+      if (id == null) {
+        this._handleNotification(method, params)
+        return
+      }
+      this._handleRequest(method, id, params)
+      return
+    }
     const error = data.error
     if (error != undefined) {
       if (!isRpcError(error)) {
@@ -158,32 +175,19 @@ export class RpcMessageReceiver extends Disposable {
       this._handleRequestError(id, error)
       return
     }
-    const result = data.result
-    if (result != undefined) {
-      if (id == null) {
-        this._onInvalidRequest.dispatch({
-          request: data,
-          error: new Error("Result without id"),
-        })
-        return
-      }
-      this._handleRequestResult(id, result)
-      return
-    }
-    const method = data.method
-    if (typeof method !== "string") {
+    if (id == null) {
       this._onInvalidRequest.dispatch({
         request: data,
-        error: new Error("Method is not a string"),
+        error: new Error(
+          "result" in data
+            ? "Result without id"
+            : "Message is not a request, a notification or a response",
+        ),
       })
       return
     }
-    const params = data.params
-    if (id == null) {
-      this._handleNotification(method, params)
-      return
-    }
-    this._handleRequest(method, id, params)
+    // A success response: "result" may be null or, from lenient peers, absent
+    this._handleRequestResult(id, data.result ?? null)
   }
 
   private _handleGeneralError(error: rpc.Error): void {
