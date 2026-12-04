@@ -85,22 +85,47 @@ peer.setRequestHandler("user.get", async (params) => {
 ### Sending requests
 
 ```typescript
-import { ConnectionClosedException, isRpcError } from "@tioniq/json-rpc"
+const result = await peer.sendRequest("sum", [1, 2])
+console.log(result) // 3
+```
+
+A response with `"result": null` (or, from lenient peers, without `result`) resolves with `null`.
+
+### Error handling
+
+`sendRequest` rejects with:
+
+| Rejection                   | When                                                                                                                                                                                                     |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `RpcException`              | The other side answered with an error. `code`, `message` and `data` are those of the error object. A malformed error object gives code `-32603` "Invalid error object" with the original value in `data` |
+| `ConnectionClosedException` | The connection closed (or the peer was disposed) before the answer arrived                                                                                                                               |
+| the channel's error         | The channel failed to send the request                                                                                                                                                                   |
+
+`RpcException` is an `Error` with a stack, satisfies `isRpcError`, and `JSON.stringify` turns it into the plain
+`{ code, message, data }` error object (`toJSON()`), so it can be logged or passed on as is.
+
+`sendRequest` (like `sendNotification`, `sendResponse` and `sendError`) **throws synchronously** when the peer is
+already closed (`ConnectionClosedException`) or disposed (`ObjectDisposedException` from `@tioniq/disposiq`), before
+any message is sent.
+
+```typescript
+import { ConnectionClosedException, RpcException } from "@tioniq/json-rpc"
 
 try {
-  const result = await peer.sendRequest("sum", [1, 2])
-  console.log(result) // 3
+  await peer.sendRequest("user.get", { id: 1 })
 } catch (e) {
-  if (isRpcError(e)) {
-    // The other side answered with an error object: { code, message, data? }
+  if (e instanceof RpcException) {
+    // The other side answered with an error object
     console.error(e.code, e.message, e.data)
   } else if (e instanceof ConnectionClosedException) {
-    // The connection closed before the answer arrived
+    // The connection is closed or closed before the answer arrived
+  } else {
+    throw e
   }
 }
 ```
 
-A response with `"result": null` (or, from lenient peers, without `result`) resolves with `null`.
+Errors not tied to a request arrive on `onGeneralError` as plain error objects (see below).
 
 ### Notifications
 

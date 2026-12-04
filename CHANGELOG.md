@@ -8,6 +8,12 @@ All notable changes to this package are documented in this file. The format is b
 
 ### Changed
 
+- **`sendRequest` rejects with `RpcException` instead of the plain `{ code, message, data }` object** when the other
+  side answers with an error (and for a malformed error object, see below). `RpcException` carries the same `code`,
+  `message` and `data`, is an `Error` with a stack and still satisfies `isRpcError`. Breaking for code that compares
+  the rejection with a plain object, for example `expect(...).rejects.toEqual({ code, message })`, or that checks
+  `instanceof Error` to tell transport failures from error responses: compare `error.toJSON()` or the fields
+  instead. `onGeneralError` still delivers plain error objects.
 - **A request handler that returns `undefined` now answers with `"result": null`.** Previously the peer sent no
   response and the handler was expected to answer later with `sendResponse` or `sendError`. A handler can still
   answer by itself, but it must do so before it returns (or before its promise settles); an answer sent after that
@@ -24,9 +30,9 @@ All notable changes to this package are documented in this file. The format is b
 - A response with `"result": null`, or without `result`, now settles the pending request with `null`. It used to be
   reported as an invalid request and the request never settled.
 - A response that answers a pending request with a malformed `error` member (for example `"error": "boom"`) now
-  rejects that request with `{ code: -32603, message: "Invalid error object", data: <the original error> }`. It used
-  to be reported as an invalid request and the request never settled. Without a matching pending request, or
-  without an id, it is still reported as an invalid request.
+  rejects that request with an `RpcException` with code `-32603`, message "Invalid error object" and the original
+  error value as `data`. It used to be reported as an invalid request and the request never settled. Without a
+  matching pending request, or without an id, it is still reported as an invalid request.
 - A response or error response for an unknown request id is no longer answered with an "Invalid request" error
   (JSON-RPC 2.0 never answers responses); it is logged only.
 - Subscribing to many distinct notification methods no longer grows the peer: a method's dispatcher is removed when
@@ -47,6 +53,8 @@ All notable changes to this package are documented in this file. The format is b
 
 - `exports` map with separate declarations for ESM and CommonJS, `sideEffects: false`, and the changelog in the npm
   and JSR packages.
+- `RpcException.toJSON()`, returning the plain error object (`data` only when defined), so `JSON.stringify` of the
+  exception gives the JSON of the error object.
 - `typecheck`, `lint` and `lint:fix` scripts.
 
 ### Dependencies
