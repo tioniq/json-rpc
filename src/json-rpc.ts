@@ -76,6 +76,7 @@ export interface PeerOptions {
    * Whether to check the incoming Json-RPC version. If the version is not
    * provided or not equal to 2.0, the message will be ignored and an error will
    * be sent
+   * @default false
    */
   checkIncomingVersion?: boolean
 
@@ -218,6 +219,7 @@ export class Peer implements IDisposable {
     this._receiver = new RpcMessageReceiver({
       deserializer: options?.deserializer ?? JSON.parse,
       channel: channel,
+      checkIncomingVersion: options?.checkIncomingVersion,
     })
     this._timeProvider = options?.timeProvider ?? defaultTimeProvider
     this._exceptionDetailsProvider =
