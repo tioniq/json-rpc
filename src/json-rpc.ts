@@ -270,7 +270,13 @@ export class Peer implements IDisposable {
       () => this._handleClose(),
     )
     if (options?.closeChannelOnDispose && typeof channel.close === "function") {
-      this._disposables.add(() => channel.close?.())
+      this._disposables.add(() =>
+        handlePromiseOrValueFunction(
+          () => channel.close?.(),
+          noop,
+          (e) => this._logger.error("Failed to close the channel", e),
+        ),
+      )
     }
     if (this._channel.isOpen === false) {
       this._closed = true
