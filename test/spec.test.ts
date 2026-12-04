@@ -148,4 +148,54 @@ describe("JSON-RPC 2.0 compliance", () => {
       { jsonrpc: "2.0", id: 0, result: 2 },
     ])
   })
+
+  it("does not answer a result for an unknown request", async () => {
+    const channel = new TestChannel()
+    const logger = createLogger()
+    new Peer(channel, { logger })
+    channel.receive({ jsonrpc: "2.0", id: 99, result: "late" })
+    channel.receive({ jsonrpc: "2.0", id: "x", result: null })
+    await flush()
+    expect(channel.sent).toHaveLength(0)
+    expect(logger.error).toHaveBeenCalledWith("Request 99 not found")
+    expect(logger.error).toHaveBeenCalledWith("Request x not found")
+  })
+
+  it("does not answer an error for an unknown request", async () => {
+    const channel = new TestChannel()
+    const logger = createLogger()
+    const peer = new Peer(channel, { logger })
+    const generalError = jest.fn()
+    peer.onGeneralError.subscribe(generalError)
+    channel.receive({ jsonrpc: "2.0", id: 99, error: Errors.internalError })
+    await flush()
+    expect(channel.sent).toHaveLength(0)
+    expect(generalError).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith("Request 99 not found")
+  })
+
+  it("keeps pending requests when a response for another id arrives", async () => {
+    const channel = new TestChannel()
+    const peer = new Peer(channel)
+    const promise = peer.sendRequest("test")
+    channel.receive({ jsonrpc: "2.0", id: 2, result: "other" })
+    channel.receive({ jsonrpc: "2.0", id: 1, result: "mine" })
+    await expect(promise).resolves.toBe("mine")
+  })
+
+  it("does not answer a duplicate response between two peers", async () => {
+    const serverChannel = new TestChannel()
+    const clientChannel = new TestChannel()
+    serverChannel.sendImpl = (m) => clientChannel.receive(m)
+    clientChannel.sendImpl = (m) => serverChannel.receive(m)
+    const server = new Peer(serverChannel)
+    const client = new Peer(clientChannel)
+    server.setRequestHandler("test", (_, id) => {
+      server.sendResponse({ id, result: 1 })
+      server.sendResponse({ id, result: 2 })
+    })
+    await expect(client.sendRequest("test")).resolves.toBe(1)
+    await flush()
+    expect(clientChannel.sent).toHaveLength(1)
+  })
 })
