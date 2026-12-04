@@ -111,6 +111,13 @@ export class RpcMessageReceiver extends Disposable {
       return
     }
     if (Array.isArray(data)) {
+      if (data.length === 0) {
+        this._onInvalidRequest.dispatch({
+          request: data,
+          error: new Error("Empty batch"),
+        })
+        return
+      }
       for (const item of data) {
         this._handleMessageObject(item)
       }
@@ -142,6 +149,13 @@ export class RpcMessageReceiver extends Disposable {
       }
     }
     const id = data.id
+    if (id != null && typeof id !== "string" && typeof id !== "number") {
+      this._onInvalidRequest.dispatch({
+        request: data,
+        error: new Error("Id is not a string, a number or null"),
+      })
+      return
+    }
     const method = data.method
     if (method != undefined) {
       if (typeof method !== "string") {
