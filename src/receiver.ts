@@ -26,7 +26,6 @@ type MessageObject = {
   error?: rpc.Error
   params?: unknown
   result?: unknown
-  response?: unknown
 }
 
 export class RpcMessageReceiver extends Disposable {
