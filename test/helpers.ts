@@ -84,6 +84,18 @@ export function createLogger(): Logger & {
 }
 
 /**
+ * The value a promise rejects with; fails if it resolves
+ */
+export async function rejection(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise
+  } catch (e) {
+    return e
+  }
+  throw new Error("Expected the promise to reject")
+}
+
+/**
  * Wait until pending promise callbacks and immediate timers have run
  */
 export function flush(): Promise<void> {

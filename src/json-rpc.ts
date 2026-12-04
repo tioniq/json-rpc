@@ -7,7 +7,7 @@ import {
 import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import type { Channel } from "./channel.ts"
 import { INTERNAL_ERROR } from "./error-codes.ts"
-import { ConnectionClosedException, Errors } from "./errors.ts"
+import { ConnectionClosedException, Errors, RpcException } from "./errors.ts"
 import type { Logger } from "./logger/logger.ts"
 import { noopLogger } from "./logger/noop-logger.ts"
 import {
@@ -355,8 +355,12 @@ export class Peer implements IDisposable {
    * @param method request method
    * @param params request payload data. Must be provided
    * @return a response value if the request completed successfully
-   * @throws RpcException when returned an error from the other side
-   * @throws ConnectionClosedException when connection closed during the request
+   * @throws RpcException (as a rejection) when the other side answered with an
+   * error. Its `code`, `message` and `data` are those of the error object
+   * @throws ConnectionClosedException (as a rejection) when the connection
+   * closed during the request. Thrown synchronously when the connection is
+   * already closed
+   * @throws ObjectDisposedException synchronously when the peer is disposed
    * @example
    * ```ts
    * const peer = new Peer(channel)
@@ -713,11 +717,13 @@ export class Peer implements IDisposable {
       e.response,
     )
     this._pendingRequests.delete(e.id)
-    completer.completeError({
-      code: INTERNAL_ERROR,
-      message: "Invalid error object",
-      data: e.response.error,
-    } satisfies rpc.Error)
+    completer.completeError(
+      new RpcException({
+        code: INTERNAL_ERROR,
+        message: "Invalid error object",
+        data: e.response.error,
+      }),
+    )
   }
 
   /**
@@ -731,7 +737,7 @@ export class Peer implements IDisposable {
       return
     }
     this._pendingRequests.delete(requestId)
-    completer.completeError(error)
+    completer.completeError(new RpcException(error))
   }
 
   /**

@@ -1,5 +1,5 @@
-import { INVALID_REQUEST, Peer, SERVER_ERROR } from "../src"
-import { createLogger, flush, TestChannel } from "./helpers"
+import { INVALID_REQUEST, Peer, RpcException, SERVER_ERROR } from "../src"
+import { createLogger, flush, rejection, TestChannel } from "./helpers"
 
 describe("responses", () => {
   it("settles a request answered with a null result", async () => {
@@ -40,7 +40,9 @@ describe("responses", () => {
     const promise = peer.sendRequest("test")
     const error = { code: SERVER_ERROR, message: "Boom", data: { a: 1 } }
     channel.receive({ jsonrpc: "2.0", id: 1, error })
-    await expect(promise).rejects.toEqual(error)
+    const e = await rejection(promise)
+    expect(e).toBeInstanceOf(RpcException)
+    expect((e as RpcException).toJSON()).toEqual(error)
   })
 
   it("answers with a null result when a sync handler returns undefined", async () => {

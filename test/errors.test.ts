@@ -12,7 +12,7 @@ import {
   RpcException,
   SERVER_ERROR,
 } from "../src"
-import { flush, TestChannel } from "./helpers"
+import { flush, rejection, TestChannel } from "./helpers"
 
 describe("error codes", () => {
   it("uses the codes of the specification", () => {
@@ -114,7 +114,9 @@ describe("handler errors", () => {
       id: 1,
       error: { code: INVALID_PARAMS, message: "Invalid params" },
     })
-    await expect(promise).rejects.toEqual({
+    const e = await rejection(promise)
+    expect(e).toBeInstanceOf(RpcException)
+    expect((e as RpcException).toJSON()).toEqual({
       code: INVALID_PARAMS,
       message: "Invalid params",
     })

@@ -53,6 +53,11 @@ export class ConnectionClosedException extends globalThis.Error {
   }
 }
 
+/**
+ * A JSON-RPC error as an exception. {@link Peer.sendRequest} rejects with it
+ * when the other side answers with an error; a request handler can throw it to
+ * answer with a specific error object. It satisfies {@link isRpcError}
+ */
 export class RpcException extends globalThis.Error implements Error {
   readonly code: number
   readonly data?: unknown
@@ -62,5 +67,16 @@ export class RpcException extends globalThis.Error implements Error {
     this.name = "RpcException"
     this.code = error.code
     this.data = error.data
+  }
+
+  /**
+   * The JSON-RPC error object: `{ code, message, data }`, without `data` when
+   * it is undefined
+   */
+  toJSON(): Error {
+    if (this.data === undefined) {
+      return { code: this.code, message: this.message }
+    }
+    return { code: this.code, message: this.message, data: this.data }
   }
 }

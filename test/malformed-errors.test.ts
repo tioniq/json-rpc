@@ -1,5 +1,5 @@
-import { INTERNAL_ERROR, INVALID_REQUEST, Peer } from "../src"
-import { createLogger, flush, TestChannel } from "./helpers"
+import { INTERNAL_ERROR, INVALID_REQUEST, Peer, RpcException } from "../src"
+import { createLogger, flush, rejection, TestChannel } from "./helpers"
 
 describe("malformed error responses", () => {
   it("rejects the pending request with an internal error", async () => {
@@ -10,12 +10,16 @@ describe("malformed error responses", () => {
     const second = peer.sendRequest("b")
     channel.receive({ jsonrpc: "2.0", id: 1, error: "boom" })
     channel.receive({ jsonrpc: "2.0", id: 2, error: { code: 1 } })
-    await expect(first).rejects.toEqual({
+    const firstError = await rejection(first)
+    const secondError = await rejection(second)
+    expect(firstError).toBeInstanceOf(RpcException)
+    expect(secondError).toBeInstanceOf(RpcException)
+    expect((firstError as RpcException).toJSON()).toEqual({
       code: INTERNAL_ERROR,
       message: "Invalid error object",
       data: "boom",
     })
-    await expect(second).rejects.toEqual({
+    expect((secondError as RpcException).toJSON()).toEqual({
       code: INTERNAL_ERROR,
       message: "Invalid error object",
       data: { code: 1 },
