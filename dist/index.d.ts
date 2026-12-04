@@ -16,6 +16,38 @@ interface ClosableChannel {
 }
 type Channel<T> = ChannelMinimal<T> & Partial<ClosableChannel>;
 
+/**
+ * An error code indicating that invalid JSON was received by the server.
+ */
+declare const PARSE_ERROR = -32700;
+/**
+ * An error code indicating that the request JSON was invalid according to the JSON-RPC 2.0 spec.
+ */
+declare const INVALID_REQUEST = -32600;
+/**
+ * An error code indicating that the requested method does not exist or is unavailable.
+ */
+declare const METHOD_NOT_FOUND = -32601;
+/**
+ * An error code indicating that the request parameters are invalid for the requested method.
+ */
+declare const INVALID_PARAMS = -32602;
+/**
+ * An internal JSON-RPC error.
+ */
+declare const INTERNAL_ERROR = -32603;
+/**
+ * An unexpected error occurred on the server.
+ * The spec reserves the range from -32000 to -32099 for implementation-defined
+ * server exceptions, but for now we only use one of those values.
+ */
+declare const SERVER_ERROR = -32000;
+/**
+ * Returns a human-readable name for [errorCode] if it's one specified by the JSON-RPC 2.0 spec.
+ * If {@link errorCode} isn't defined in the JSON-RPC 2.0 spec, returns null.
+ */
+declare function errorName(errorCode: number): string | null;
+
 type RequestHandler<T> = (request: unknown, requestId: RequestId, method: string) => PromiseOrValue<T>;
 /**
  * A JSON-RPC 2.0 error object.
@@ -117,12 +149,37 @@ interface Notification {
     params?: unknown;
 }
 
+type DefaultErrors = "parseError" | "invalidRequest" | "methodNotFound" | "invalidParams" | "internalError" | "serverError";
+declare const Errors: Readonly<{
+    [key in DefaultErrors]: Error;
+}>;
+declare class ConnectionClosedException extends globalThis.Error {
+    constructor();
+}
+/**
+ * A JSON-RPC error as an exception. {@link Peer.sendRequest} rejects with it
+ * when the other side answers with an error; a request handler can throw it to
+ * answer with a specific error object. It satisfies {@link isRpcError}
+ */
+declare class RpcException extends globalThis.Error implements Error {
+    readonly code: number;
+    readonly data?: unknown;
+    constructor(error: Error);
+    /**
+     * The JSON-RPC error object: `{ code, message, data }`, without `data` when
+     * it is undefined
+     */
+    toJSON(): Error;
+}
+
 interface Logger {
     error(...args: unknown[]): void;
     warn(...args: unknown[]): void;
     info(...args: unknown[]): void;
     debug(...args: unknown[]): void;
 }
+
+type TimeProvider = () => number;
 
 interface Tracer {
     get outcomeRequest(): EventTracer<OutcomeRequestEvent>;
@@ -171,8 +228,6 @@ interface IncomeNotificationEvent {
     readonly notification: Notification;
 }
 
-type TimeProvider = () => number;
-
 type Deserializer = (data: string) => PromiseOrValue<unknown>;
 type Serializer = (data: unknown) => PromiseOrValue<string>;
 interface PeerOptions {
@@ -214,6 +269,7 @@ interface PeerOptions {
      * Whether to check the incoming Json-RPC version. If the version is not
      * provided or not equal to 2.0, the message will be ignored and an error will
      * be sent
+     * @default false
      */
     checkIncomingVersion?: boolean;
     /**
@@ -307,8 +363,12 @@ declare class Peer implements IDisposable {
      * @param method request method
      * @param params request payload data. Must be provided
      * @return a response value if the request completed successfully
-     * @throws RpcException when returned an error from the other side
-     * @throws ConnectionClosedException when connection closed during the request
+     * @throws RpcException (as a rejection) when the other side answered with an
+     * error. Its `code`, `message` and `data` are those of the error object
+     * @throws ConnectionClosedException (as a rejection) when the connection
+     * closed during the request. Thrown synchronously when the connection is
+     * already closed
+     * @throws ObjectDisposedException synchronously when the peer is disposed
      * @example
      * ```ts
      * const peer = new Peer(channel)
@@ -321,15 +381,18 @@ declare class Peer implements IDisposable {
      */
     sendRequest(method: string, params?: unknown): Promise<unknown>;
     /**
-     * Send a notification with the method and specified params
-     * @param method
-     * @param params
+     * Send a notification with the method and specified params. A notification
+     * is not confirmed: if the channel fails to send it asynchronously, the
+     * failure is reported to the logger only
+     * @param method notification method
+     * @param params notification payload
+     * @throws ConnectionClosedException when the connection is closed
      */
     sendNotification(method: string, params?: unknown): void;
     /**
      * Send an error
      * @param error
-     * @param requestId if provided the error will associate with the request, otherwise - it will be sent as a general error
+     * @param requestId if provided the error will associate with the request, otherwise - it will be sent as a general error (with `"id": null`)
      */
     sendError(error: Error, requestId?: RequestId | undefined): void;
     /**
@@ -338,14 +401,21 @@ declare class Peer implements IDisposable {
      */
     sendResponse(response: Response): void;
     /**
-     * Get an event observer for the specific method
+     * Get an event observer for the specific method. The peer keeps per-method
+     * state only while the method has subscribers, so subscribing to many
+     * short-lived method names does not grow the peer
      * @param method notification method
      */
     onNotification(method: string): EventObserver<unknown>;
     /**
-     * Set request handler for the method. If the handler returns an undefined
-     * value, the response will not be sent and the handler MUST send the
-     * response manually, see {@link sendResponse}, {@link sendError}.
+     * Set request handler for the method. The value returned by the handler (or
+     * the value its promise resolves with) is sent as the response result; an
+     * `undefined` value is sent as `null`. A thrown error (or a rejected promise)
+     * is sent as an error response.
+     *
+     * The handler may also answer the request itself with {@link sendResponse}
+     * or {@link sendError} before it returns (or before its promise settles); in
+     * that case no further response is sent for the request.
      * @param method request method
      * @param handler request handler
      * @returns disposable object that will unset the handler on dispose
@@ -359,49 +429,5 @@ declare class Peer implements IDisposable {
 }
 declare function isRpcError(e: unknown): e is Error;
 
-/**
- * An error code indicating that invalid JSON was received by the server.
- */
-declare const PARSE_ERROR = -32700;
-/**
- * An error code indicating that the request JSON was invalid according to the JSON-RPC 2.0 spec.
- */
-declare const INVALID_REQUEST = -32600;
-/**
- * An error code indicating that the requested method does not exist or is unavailable.
- */
-declare const METHOD_NOT_FOUND = -32601;
-/**
- * An error code indicating that the request parameters are invalid for the requested method.
- */
-declare const INVALID_PARAMS = -32602;
-/**
- * An internal JSON-RPC error.
- */
-declare const INTERNAL_ERROR = -32603;
-/**
- * An unexpected error occurred on the server.
- * The spec reserves the range from -32000 to -32099 for implementation-defined
- * server exceptions, but for now we only use one of those values.
- */
-declare const SERVER_ERROR = -32000;
-/**
- * Returns a human-readable name for [errorCode] if it's one specified by the JSON-RPC 2.0 spec.
- * If {@link errorCode} isn't defined in the JSON-RPC 2.0 spec, returns null.
- */
-declare function errorName(errorCode: number): string | null;
-
-type DefaultErrors = "parseError" | "invalidRequest" | "methodNotFound" | "invalidParams" | "internalError" | "serverError";
-declare const Errors: Readonly<{
-    [key in DefaultErrors]: Error;
-}>;
-declare class ConnectionClosedException extends globalThis.Error {
-    constructor();
-}
-declare class RpcException extends globalThis.Error implements Error {
-    readonly code: number;
-    readonly data?: unknown;
-    constructor(error: Error);
-}
-
-export { type Channel, type ChannelMinimal, type ClosableChannel, ConnectionClosedException, type Error, Errors, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, type Logger, METHOD_NOT_FOUND, type Notification, PARSE_ERROR, Peer, type PeerOptions, type Request, type RequestHandler, type RequestId, type Response, RpcException, SERVER_ERROR, type TimeProvider, errorName, isRpcError };
+export { ConnectionClosedException, Errors, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, Peer, RpcException, SERVER_ERROR, errorName, isRpcError };
+export type { Channel, ChannelMinimal, ClosableChannel, Deserializer, Error, EventEndData, EventStartData, EventTracer, IncomeNotificationEvent, IncomeRequestEvent, Logger, Notification, OutcomeErrorEvent, OutcomeNotificationEvent, OutcomeRequestEvent, OutcomeResponseEvent, PeerOptions, PromiseOrValue, Request, RequestHandler, RequestId, Response, Serializer, TimeProvider, Tracer };
