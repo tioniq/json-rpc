@@ -422,7 +422,7 @@ export class Peer implements IDisposable {
   /**
    * Send an error
    * @param error
-   * @param requestId if provided the error will associate with the request, otherwise - it will be sent as a general error
+   * @param requestId if provided the error will associate with the request, otherwise - it will be sent as a general error (with `"id": null`)
    */
   sendError(error: rpc.Error, requestId?: rpc.RequestId | undefined): void {
     if (requestId !== undefined) {
@@ -439,7 +439,8 @@ export class Peer implements IDisposable {
       () =>
         this._sendMessage({
           error: error,
-          id: requestId,
+          // JSON-RPC 2.0 requires the id member, null when there is no request
+          id: requestId ?? null,
         }),
     )
     if (result instanceof Promise) {
@@ -747,7 +748,7 @@ export class Peer implements IDisposable {
 
 export type JsonRpcErrorMessage = {
   error: rpc.Error
-  id?: rpc.RequestId
+  id: rpc.RequestId | null
 }
 
 export type JsonRpcResponseMessage = {
