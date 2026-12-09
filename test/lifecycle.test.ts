@@ -152,4 +152,50 @@ describe("lifecycle", () => {
     expect(logger.error).toHaveBeenCalledWith("Request 42 not found")
     expect(logger.error).toHaveBeenCalledWith("Request 43 not found")
   })
+
+  describe("a channel that is not open yet", () => {
+    function notOpen(): TestChannel {
+      const channel = new TestChannel()
+      channel.isOpen = false
+      return channel
+    }
+
+    it("counts as closed until the channel opens", () => {
+      const channel = notOpen()
+      const peer = new Peer(channel)
+      expect(peer.closed).toBe(true)
+      channel.dispatchOpen()
+      expect(peer.closed).toBe(false)
+    })
+
+    it("fires onClose once when the channel closes before it ever opened", () => {
+      const channel = notOpen()
+      const peer = new Peer(channel)
+      const closed = jest.fn()
+      peer.onClose.subscribe(closed)
+      channel.dispatchClose()
+      channel.dispatchClose()
+      expect(closed).toHaveBeenCalledTimes(1)
+      expect(peer.closed).toBe(true)
+    })
+
+    it("fires onClose when the peer is disposed before the channel opened", () => {
+      const peer = new Peer(notOpen())
+      const closed = jest.fn()
+      peer.onClose.subscribe(closed)
+      peer.dispose()
+      expect(closed).toHaveBeenCalledTimes(1)
+    })
+
+    it("fires onClose once after it opened and then closed", () => {
+      const channel = notOpen()
+      const peer = new Peer(channel)
+      const closed = jest.fn()
+      peer.onClose.subscribe(closed)
+      channel.dispatchOpen()
+      channel.dispatchClose()
+      peer.dispose()
+      expect(closed).toHaveBeenCalledTimes(1)
+    })
+  })
 })
