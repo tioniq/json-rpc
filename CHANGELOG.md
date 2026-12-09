@@ -4,6 +4,14 @@ All notable changes to this package are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-09
+
+### Fixed
+
+- A peer created on a channel that is not open yet now closes when that channel closes before it ever opened:
+  `onClose` fires once and `closed` stays `true`. The close used to be ignored, so `onClose` never fired and a
+  wrapper waiting for the channel to open or close waited forever. Disposing such a peer fires `onClose` as well.
+
 ## [0.1.0] - 2026-12-04
 
 ### Changed

@@ -642,6 +642,12 @@ var Peer = class {
      */
     __publicField(this, "_closed", false);
     /**
+     * The channel was not open when the peer was created and has not opened since: the peer counts as closed, but its
+     * close is still to come, when the channel closes or the peer is disposed.
+     * @internal
+     */
+    __publicField(this, "_awaitingOpen", false);
+    /**
      * @internal
      */
     __publicField(this, "_idCounter", 0);
@@ -708,6 +714,7 @@ var Peer = class {
     }
     if (this._channel.isOpen === false) {
       this._closed = true;
+      this._awaitingOpen = true;
     }
   }
   /**
@@ -733,7 +740,7 @@ var Peer = class {
   }
   /**
    * Connection close event. Fired only once when connection closed or the Peer
-   * instance disposed
+   * instance disposed, also when the channel closes before it ever opened
    * @example
    * ```ts
    * const peer = new Peer(channel)
@@ -1151,10 +1158,11 @@ var Peer = class {
    * @internal
    */
   _handleClose() {
-    if (this._closed) {
+    if (this._closed && !this._awaitingOpen) {
       return;
     }
     this._closed = true;
+    this._awaitingOpen = false;
     this._unansweredRequests.clear();
     this._onClose.dispatch(
       void 0,
@@ -1177,6 +1185,7 @@ var Peer = class {
       return;
     }
     this._closed = false;
+    this._awaitingOpen = false;
     this._onOpen.dispatch(
       void 0,
       (e) => this._logger.error("Open listener failed", e)

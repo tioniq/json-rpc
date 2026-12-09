@@ -328,7 +328,7 @@ declare class Peer implements IDisposable {
     get closed(): boolean;
     /**
      * Connection close event. Fired only once when connection closed or the Peer
-     * instance disposed
+     * instance disposed, also when the channel closes before it ever opened
      * @example
      * ```ts
      * const peer = new Peer(channel)
