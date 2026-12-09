@@ -9,6 +9,7 @@ var METHOD_NOT_FOUND = -32601;
 var INVALID_PARAMS = -32602;
 var INTERNAL_ERROR = -32603;
 var SERVER_ERROR = -32e3;
+var REQUEST_CANCELLED = -32800;
 function errorName(errorCode) {
   switch (errorCode) {
     case PARSE_ERROR:
@@ -21,6 +22,8 @@ function errorName(errorCode) {
       return "Invalid parameters";
     case INTERNAL_ERROR:
       return "Internal error";
+    case REQUEST_CANCELLED:
+      return "Request cancelled";
   }
   if (errorCode >= -32099 && errorCode <= -32e3) {
     return "Server error";
@@ -53,12 +56,32 @@ var Errors = {
   serverError: {
     code: SERVER_ERROR,
     message: "Server error"
+  },
+  requestCancelled: {
+    code: REQUEST_CANCELLED,
+    message: "Request cancelled"
   }
 };
 var ConnectionClosedException = class extends globalThis.Error {
   constructor() {
     super("Connection closed");
     this.name = "ConnectionClosedException";
+  }
+};
+var RequestAbortedException = class extends globalThis.Error {
+  constructor(reason) {
+    super("Request aborted");
+    __publicField(this, "reason");
+    this.name = "RequestAbortedException";
+    this.reason = reason;
+  }
+};
+var RequestTimeoutException = class extends globalThis.Error {
+  constructor(timeout) {
+    super(`Request timed out after ${timeout} ms`);
+    __publicField(this, "timeout");
+    this.name = "RequestTimeoutException";
+    this.timeout = timeout;
   }
 };
 var RpcException = class extends globalThis.Error {
@@ -111,6 +134,7 @@ var RpcMessageReceiver = class extends Disposable {
     __publicField(this, "_channel");
     __publicField(this, "_checkIncomingVersion");
     __publicField(this, "_deserializer");
+    __publicField(this, "_onError");
     __publicField(this, "_onParseMessageFailed", new EventDispatcher());
     __publicField(this, "_onInvalidRequest", new EventDispatcher());
     __publicField(this, "_onGeneralError", new EventDispatcher());
@@ -122,6 +146,7 @@ var RpcMessageReceiver = class extends Disposable {
     this._channel = options.channel;
     this._checkIncomingVersion = options.checkIncomingVersion ?? false;
     this._deserializer = options.deserializer;
+    this._onError = options.onError;
     this.addDisposable(
       this._channel.onMessage.subscribe((m) => this._parseMessage(m))
     );
@@ -155,7 +180,7 @@ var RpcMessageReceiver = class extends Disposable {
     try {
       data = this._deserializer(message);
     } catch (e) {
-      this._onParseMessageFailed.dispatch({ message, error: e });
+      this._parseMessageFailed(message, e);
       return;
     }
     if (!(data instanceof Promise)) {
@@ -164,10 +189,25 @@ var RpcMessageReceiver = class extends Disposable {
     }
     data.then(
       (d) => this._handleMessage(d),
-      (e) => this._onParseMessageFailed.dispatch({ message, error: e })
+      (e) => this._parseMessageFailed(message, e)
+    );
+  }
+  _parseMessageFailed(message, error) {
+    this._guard(
+      message,
+      () => this._onParseMessageFailed.dispatch({ message, error })
     );
   }
   _handleMessage(data) {
+    if (Array.isArray(data) && data.length > 0) {
+      for (const item of data) {
+        this._guard(item, () => this._handleMessageObject(item));
+      }
+      return;
+    }
+    this._guard(data, () => this._handleSingleMessage(data));
+  }
+  _handleSingleMessage(data) {
     if (typeof data !== "object" || data === null) {
       this._onInvalidRequest.dispatch({
         request: data,
@@ -176,19 +216,27 @@ var RpcMessageReceiver = class extends Disposable {
       return;
     }
     if (Array.isArray(data)) {
-      if (data.length === 0) {
-        this._onInvalidRequest.dispatch({
-          request: data,
-          error: new Error("Empty batch")
-        });
-        return;
-      }
-      for (const item of data) {
-        this._handleMessageObject(item);
-      }
+      this._onInvalidRequest.dispatch({
+        request: data,
+        error: new Error("Empty batch")
+      });
       return;
     }
     this._handleMessageObject(data);
+  }
+  /**
+   * Run the handling of a message, reporting what it throws to the error
+   * callback instead of letting it escape
+   */
+  _guard(message, action) {
+    try {
+      action();
+    } catch (e) {
+      try {
+        this._onError(e, message);
+      } catch {
+      }
+    }
   }
   _handleMessageObject(data) {
     if (typeof data !== "object" || data === null) {
@@ -533,6 +581,37 @@ function uuid() {
 }
 
 // src/json-rpc.ts
+var DEFAULT_CANCEL_METHOD = "$/cancelRequest";
+var MAX_TIMEOUT = 2147483647;
+var MAX_CANCELLED_REQUESTS = 1024;
+var IncomingRequest = class {
+  constructor() {
+    /**
+     * The request has been answered, by the handler itself or by the peer
+     */
+    __publicField(this, "answered", false);
+    __publicField(this, "_controller");
+    __publicField(this, "_aborted", false);
+    __publicField(this, "_reason");
+  }
+  get signal() {
+    if (this._controller === void 0) {
+      this._controller = new AbortController();
+      if (this._aborted) {
+        this._controller.abort(this._reason);
+      }
+    }
+    return this._controller.signal;
+  }
+  abort(reason) {
+    if (this._aborted) {
+      return;
+    }
+    this._aborted = true;
+    this._reason = reason;
+    this._controller?.abort(reason);
+  }
+};
 var ordinal = 0;
 var Peer = class {
   constructor(channel, options) {
@@ -561,10 +640,16 @@ var Peer = class {
      */
     __publicField(this, "_pendingRequests", /* @__PURE__ */ new Map());
     /**
-     * Ids of incoming requests that have not been answered yet
+     * Ids of sent requests the peer gave up on (aborted or timed out), whose
+     * late answers are ignored without an error
      * @internal
      */
-    __publicField(this, "_unansweredRequests", /* @__PURE__ */ new Set());
+    __publicField(this, "_cancelledRequests", /* @__PURE__ */ new Set());
+    /**
+     * Incoming requests that have not been answered yet
+     * @internal
+     */
+    __publicField(this, "_incomingRequests", /* @__PURE__ */ new Map());
     /**
      * @internal
      */
@@ -600,6 +685,16 @@ var Peer = class {
     /**
      * @internal
      */
+    __publicField(this, "_requestTimeout");
+    /**
+     * The method of cancel notifications; undefined when cancellation over the
+     * protocol is disabled
+     * @internal
+     */
+    __publicField(this, "_cancelMethod");
+    /**
+     * @internal
+     */
     __publicField(this, "_id");
     /**
      * @internal
@@ -631,15 +726,19 @@ var Peer = class {
     this._receiver = new RpcMessageReceiver({
       deserializer: options?.deserializer ?? JSON.parse,
       channel,
-      checkIncomingVersion: options?.checkIncomingVersion
+      checkIncomingVersion: options?.checkIncomingVersion,
+      onError: (error, message) => this._logger.error("Failed to handle message", { message, error })
     });
     this._timeProvider = options?.timeProvider ?? defaultTimeProvider;
     this._exceptionDetailsProvider = options?.exceptionDetailsProvider ?? (() => void 0);
+    this._requestTimeout = options?.requestTimeout;
+    const cancellation = options?.cancellation;
+    this._cancelMethod = cancellation === true ? DEFAULT_CANCEL_METHOD : cancellation ? cancellation.method ?? DEFAULT_CANCEL_METHOD : void 0;
     this._tracer = new TracerImpl(this._timeProvider);
     this._disposables.add(
       this._receiver.onParseMessageFailed.subscribe((e) => {
         this._logger.error("Failed to parse message", e);
-        this.sendError(Errors.parseError);
+        this._replyError(Errors.parseError);
       }),
       this._receiver.onInvalidRequest.subscribe(
         (e) => this._handleInvalidRequest(e)
@@ -750,6 +849,7 @@ var Peer = class {
    * Send a request with the method and specified params
    * @param method request method
    * @param params request payload data. Must be provided
+   * @param options an abort signal and a timeout for the request
    * @return a response value if the request completed successfully
    * @throws RpcException (as a rejection) when the other side answered with an
    * error. Its `code`, `message` and `data` are those of the error object
@@ -757,22 +857,37 @@ var Peer = class {
    * closed during the request. Thrown synchronously when the connection is
    * already closed
    * @throws ObjectDisposedException synchronously when the peer is disposed
+   * @throws RequestAbortedException (as a rejection) when `options.signal`
+   * aborts before the answer arrives, or is already aborted (the request is
+   * then not sent)
+   * @throws RequestTimeoutException (as a rejection) when the answer does not
+   * arrive within the timeout
    * @example
    * ```ts
    * const peer = new Peer(channel)
    * // ...
    * const response = await peer.sendRequest("cart.add", {
    *  productId: productId
-   * })
+   * }, { timeout: 5000 })
    * console.info("Product", productId, "is added to the card with response", response)
    * ```
    */
-  sendRequest(method, params) {
+  sendRequest(method, params, options) {
     this._disposables.throwIfDisposed();
     this._checkConnection();
+    const signal = options?.signal;
+    if (signal?.aborted) {
+      return Promise.reject(new RequestAbortedException(signal.reason));
+    }
     const id = ++this._idCounter;
-    const completer = new Completer();
-    this._pendingRequests.set(id, completer);
+    const pending = { completer: new Completer() };
+    this._pendingRequests.set(id, pending);
+    this._watchRequest(
+      id,
+      pending,
+      signal,
+      options?.timeout ?? this._requestTimeout
+    );
     const request = {
       id,
       method,
@@ -788,11 +903,11 @@ var Peer = class {
           () => this._sendMessage(request),
           noop,
           (e) => {
-            completer.completeError(e);
-            this._pendingRequests.delete(id);
+            this._takePendingRequest(id);
+            pending.completer.completeError(e);
           }
         );
-        return await completer.promise;
+        return await pending.completer.promise;
       }
     );
   }
@@ -834,30 +949,15 @@ var Peer = class {
    */
   sendError(error, requestId) {
     if (requestId !== void 0) {
-      this._unansweredRequests.delete(requestId);
+      this._markAnswered(requestId);
     }
     this._disposables.throwIfDisposed();
     this._checkConnection();
-    const result = this._tracer.outcomeError.start(
-      {
-        peer: this,
-        error,
-        requestId
-      },
-      () => this._sendMessage({
-        error,
-        // JSON-RPC 2.0 requires the id member, null when there is no request
-        id: requestId ?? null
-      })
-    );
+    const result = this._sendErrorMessage(error, requestId);
     if (result instanceof Promise) {
-      result.catch((e) => {
-        this._logger.error("Failed to send error", {
-          error,
-          requestId,
-          exception: e
-        });
-      });
+      result.catch(
+        (e) => this._logErrorSendFailure(error, requestId, e)
+      );
     }
   }
   /**
@@ -865,27 +965,13 @@ var Peer = class {
    * @param response response data. The request id and the result must be provided
    */
   sendResponse(response) {
-    this._unansweredRequests.delete(response.id);
+    this._markAnswered(response.id);
     this._disposables.throwIfDisposed();
     this._checkConnection();
     handlePromiseOrValueFunction(
-      () => this._tracer.outcomeResponse.start(
-        {
-          peer: this,
-          response
-        },
-        () => this._sendMessage({
-          id: response.id,
-          result: response.result
-        })
-      ),
+      () => this._sendResponseMessage(response),
       noop,
-      (e) => {
-        this._logger.error("Failed to send response", {
-          response,
-          error: e
-        });
-      }
+      (e) => this._logResponseSendFailure(response, e)
     );
   }
   /**
@@ -908,12 +994,16 @@ var Peer = class {
    * The handler may also answer the request itself with {@link sendResponse}
    * or {@link sendError} before it returns (or before its promise settles); in
    * that case no further response is sent for the request.
+   *
+   * The handler gets a {@link rpc.RequestContext} as its last argument. Its
+   * `signal` aborts when the request no longer needs an answer: the connection
+   * closed or, with the `cancellation` option, the other side cancelled it
    * @param method request method
    * @param handler request handler
    * @returns disposable object that will unset the handler on dispose
    */
   setRequestHandler(method, handler) {
-    const internalHandler = (request, requestId, method2) => {
+    const internalHandler = (request, requestId, method2, context) => {
       handlePromiseOrValueFunction(
         () => this._tracer.incomeRequest.start(
           {
@@ -925,37 +1015,9 @@ var Peer = class {
             }
           },
           () => runPromiseOrValue(
-            () => handler(request, requestId, method2),
-            (response) => {
-              if (response === void 0 && !this._unansweredRequests.has(requestId)) {
-                return;
-              }
-              this.sendResponse({
-                id: requestId,
-                result: response ?? null
-              });
-            },
-            (e) => {
-              let error;
-              if (isRpcError2(e)) {
-                error = {
-                  code: e.code,
-                  message: e.message,
-                  data: e.data
-                };
-              } else {
-                const details = this._exceptionDetailsProvider(e);
-                if (details !== void 0) {
-                  error = {
-                    ...Errors.serverError,
-                    data: details
-                  };
-                } else {
-                  error = Errors.serverError;
-                }
-              }
-              this.sendError(error, requestId);
-            }
+            () => handler(request, requestId, method2, context),
+            (response) => this._replyHandlerResult(context, requestId, response),
+            (e) => this._replyHandlerError(context, requestId, e)
           )
         ),
         noop,
@@ -982,6 +1044,312 @@ var Peer = class {
    */
   _sendMessage(message) {
     return this._sender.sendMessage(message);
+  }
+  /**
+   * @internal
+   */
+  _sendErrorMessage(error, requestId) {
+    return this._tracer.outcomeError.start(
+      {
+        peer: this,
+        error,
+        requestId
+      },
+      () => this._sendMessage({
+        error,
+        // JSON-RPC 2.0 requires the id member, null when there is no request
+        id: requestId ?? null
+      })
+    );
+  }
+  /**
+   * @internal
+   */
+  _sendResponseMessage(response) {
+    return this._tracer.outcomeResponse.start(
+      {
+        peer: this,
+        response
+      },
+      () => this._sendMessage({
+        id: response.id,
+        result: response.result
+      })
+    );
+  }
+  /**
+   * Send an error the peer answers with by itself while it handles incoming
+   * messages. Unlike {@link sendError} it never throws: a closed connection, a
+   * channel that throws and a send that rejects are reported to the logger, so
+   * a failure cannot escape into the handling of the incoming messages
+   * @internal
+   */
+  _replyError(error, requestId, request) {
+    if (requestId !== void 0) {
+      this._markAnswered(requestId, request);
+    }
+    if (!this._canSend()) {
+      this._logger.debug("Not sending error, the connection is closed", {
+        error,
+        requestId
+      });
+      return;
+    }
+    handlePromiseOrValueFunction(
+      () => this._sendErrorMessage(error, requestId),
+      noop,
+      (e) => this._logErrorSendFailure(error, requestId, e)
+    );
+  }
+  /**
+   * Send a response the peer answers with by itself. Never throws, see
+   * {@link _replyError}
+   * @internal
+   */
+  _replyResult(response, request) {
+    this._markAnswered(response.id, request);
+    if (!this._canSend()) {
+      this._logger.debug("Not sending response, the connection is closed", {
+        response
+      });
+      return;
+    }
+    handlePromiseOrValueFunction(
+      () => this._sendResponseMessage(response),
+      noop,
+      (e) => this._logResponseSendFailure(response, e)
+    );
+  }
+  /**
+   * Answer a request with the value its handler returned, unless the request
+   * is already answered: by the handler itself, or by the peer because it was
+   * cancelled
+   * @internal
+   */
+  _replyHandlerResult(request, requestId, result) {
+    if (request.answered) {
+      if (result !== void 0) {
+        this._logger.debug(
+          `Request ${requestId} is already answered, the handler's result is dropped`,
+          result
+        );
+      }
+      return;
+    }
+    this._replyResult({ id: requestId, result: result ?? null }, request);
+  }
+  /**
+   * Answer a request with the exception its handler threw, unless the request
+   * is already answered
+   * @internal
+   */
+  _replyHandlerError(request, requestId, exception) {
+    if (request.answered) {
+      this._logger.debug(
+        `Request ${requestId} is already answered, the handler's exception is dropped`,
+        exception
+      );
+      return;
+    }
+    this._replyError(this._errorFromException(exception), requestId, request);
+  }
+  /**
+   * Mark an incoming request answered. With `request`, only that request is
+   * forgotten, not a later one that reused its id
+   * @internal
+   */
+  _markAnswered(requestId, request) {
+    const current = this._incomingRequests.get(requestId);
+    if (request !== void 0) {
+      request.answered = true;
+      if (current !== request) {
+        return;
+      }
+    } else if (current === void 0) {
+      return;
+    } else {
+      current.answered = true;
+    }
+    this._incomingRequests.delete(requestId);
+  }
+  /**
+   * Abort a request sent by the peer when its signal aborts, and time it out
+   * @internal
+   */
+  _watchRequest(id, pending, signal, timeout) {
+    let timer;
+    if (timeout !== void 0 && Number.isFinite(timeout) && timeout <= MAX_TIMEOUT) {
+      timer = setTimeout(
+        () => this._giveUpRequest(id, new RequestTimeoutException(timeout)),
+        Math.max(timeout, 0)
+      );
+    }
+    let onAbort;
+    if (signal !== void 0) {
+      const abort = () => this._giveUpRequest(id, new RequestAbortedException(signal.reason));
+      signal.addEventListener("abort", abort, { once: true });
+      onAbort = abort;
+    }
+    if (timer === void 0 && onAbort === void 0) {
+      return;
+    }
+    pending.release = () => {
+      if (timer !== void 0) {
+        clearTimeout(timer);
+      }
+      if (onAbort !== void 0) {
+        signal?.removeEventListener("abort", onAbort);
+      }
+    };
+  }
+  /**
+   * Remove a pending request, releasing its abort listener and timer
+   * @internal
+   */
+  _takePendingRequest(id) {
+    const pending = this._pendingRequests.get(id);
+    if (pending === void 0) {
+      return void 0;
+    }
+    this._pendingRequests.delete(id);
+    pending.release?.();
+    return pending;
+  }
+  /**
+   * Stop waiting for the answer to a request: reject it and, with the
+   * `cancellation` option, tell the other side
+   * @internal
+   */
+  _giveUpRequest(id, error) {
+    const pending = this._takePendingRequest(id);
+    if (pending === void 0) {
+      return;
+    }
+    this._cancelledRequests.add(id);
+    if (this._cancelledRequests.size > MAX_CANCELLED_REQUESTS) {
+      const oldest = this._cancelledRequests.values().next().value;
+      if (oldest !== void 0) {
+        this._cancelledRequests.delete(oldest);
+      }
+    }
+    pending.completer.completeError(error);
+    this._sendCancelNotification(id, error);
+  }
+  /**
+   * Tell the other side the peer no longer waits for a request. Never throws:
+   * failures are reported to the logger
+   * @internal
+   */
+  _sendCancelNotification(id, error) {
+    const method = this._cancelMethod;
+    if (method === void 0 || !this._canSend()) {
+      return;
+    }
+    const params = { id };
+    const reason = cancelReason(error);
+    if (reason !== void 0) {
+      params.reason = reason;
+    }
+    const notification = { method, params };
+    handlePromiseOrValueFunction(
+      () => this._tracer.outcomeNotification.start(
+        {
+          peer: this,
+          notification
+        },
+        () => this._sendMessage(notification)
+      ),
+      noop,
+      (e) => this._logger.error("Failed to send notification", {
+        notification,
+        error: e
+      })
+    );
+  }
+  /**
+   * Handle a cancel notification from the other side: abort the handler of
+   * the request and answer it as cancelled, unless the handler answers it
+   * while it aborts
+   * @internal
+   */
+  _handleCancelNotification(params) {
+    const id = typeof params === "object" && params !== null ? params.id : void 0;
+    if (typeof id !== "string" && typeof id !== "number") {
+      this._logger.debug("Invalid cancel notification", params);
+      return;
+    }
+    const request = this._incomingRequests.get(id);
+    if (request === void 0) {
+      this._logger.debug(`Cancel for unknown request ${id} ignored`);
+      return;
+    }
+    const reason = params.reason;
+    request.abort(
+      new RpcException(
+        reason === void 0 ? Errors.requestCancelled : { ...Errors.requestCancelled, data: reason }
+      )
+    );
+    if (request.answered) {
+      return;
+    }
+    this._replyError(Errors.requestCancelled, id, request);
+  }
+  /**
+   * The error object a request handler's exception is answered with. Never
+   * throws: an `exceptionDetailsProvider` that throws is reported to the logger
+   * and the error goes without details
+   * @internal
+   */
+  _errorFromException(e) {
+    if (isRpcError2(e)) {
+      return {
+        code: e.code,
+        message: e.message,
+        data: e.data
+      };
+    }
+    let details;
+    try {
+      details = this._exceptionDetailsProvider(e);
+    } catch (providerError) {
+      this._logger.error("Exception details provider failed", {
+        exception: e,
+        error: providerError
+      });
+      return Errors.serverError;
+    }
+    if (details === void 0) {
+      return Errors.serverError;
+    }
+    return {
+      ...Errors.serverError,
+      data: details
+    };
+  }
+  /**
+   * @internal
+   */
+  _canSend() {
+    return !this._closed && !this._disposables.disposed;
+  }
+  /**
+   * @internal
+   */
+  _logErrorSendFailure(error, requestId, exception) {
+    this._logger.error("Failed to send error", {
+      error,
+      requestId,
+      exception
+    });
+  }
+  /**
+   * @internal
+   */
+  _logResponseSendFailure(response, error) {
+    this._logger.error("Failed to send response", {
+      response,
+      error
+    });
   }
   /**
    * @internal
@@ -1030,6 +1398,10 @@ var Peer = class {
         notification
       },
       () => {
+        if (notification.method === this._cancelMethod) {
+          this._handleCancelNotification(notification.params);
+          return;
+        }
         const dispatcher = this._onNotification.get(notification.method);
         if (!dispatcher) {
           this._logger.debug("Unhandled notification", notification.method);
@@ -1050,7 +1422,7 @@ var Peer = class {
    */
   _handleInvalidRequest(e) {
     this._logger.error("Invalid request", e);
-    this.sendError({
+    this._replyError({
       ...Errors.invalidRequest,
       data: {
         details: e.error?.message ?? e.error?.toString() ?? "Unknown"
@@ -1064,8 +1436,11 @@ var Peer = class {
    * @internal
    */
   _handleInvalidErrorResponse(e) {
-    const completer = this._pendingRequests.get(e.id);
-    if (completer === void 0) {
+    const pending = this._takePendingRequest(e.id);
+    if (pending === void 0) {
+      if (this._ignoreLateAnswer(e.id)) {
+        return;
+      }
       this._handleInvalidRequest({
         request: e.response,
         error: new Error("Error object is invalid")
@@ -1076,8 +1451,7 @@ var Peer = class {
       `Request ${e.id} answered with an invalid error object`,
       e.response
     );
-    this._pendingRequests.delete(e.id);
-    completer.completeError(
+    pending.completer.completeError(
       new RpcException({
         code: INTERNAL_ERROR,
         message: "Invalid error object",
@@ -1089,25 +1463,45 @@ var Peer = class {
    * @internal
    */
   _handleRequestError(requestId, error) {
-    const completer = this._pendingRequests.get(requestId);
-    if (completer == void 0) {
-      this._logger.error(`Request ${requestId} not found`);
+    const pending = this._takePendingRequest(requestId);
+    if (pending === void 0) {
+      this._handleUnknownAnswer(requestId);
       return;
     }
-    this._pendingRequests.delete(requestId);
-    completer.completeError(new RpcException(error));
+    pending.completer.completeError(new RpcException(error));
   }
   /**
    * @internal
    */
   _handleResponse(response) {
-    const completer = this._pendingRequests.get(response.id);
-    if (completer == null) {
-      this._logger.error(`Request ${response.id} not found`);
+    const pending = this._takePendingRequest(response.id);
+    if (pending === void 0) {
+      this._handleUnknownAnswer(response.id);
       return;
     }
-    this._pendingRequests.delete(response.id);
-    completer.complete(response.result);
+    pending.completer.complete(response.result);
+  }
+  /**
+   * An answer to no pending request. A response is never answered, not even
+   * an unexpected one
+   * @internal
+   */
+  _handleUnknownAnswer(requestId) {
+    if (this._ignoreLateAnswer(requestId)) {
+      return;
+    }
+    this._logger.error(`Request ${requestId} not found`);
+  }
+  /**
+   * Whether an answer is the late answer to a request the peer gave up on
+   * @internal
+   */
+  _ignoreLateAnswer(requestId) {
+    if (!this._cancelledRequests.delete(requestId)) {
+      return false;
+    }
+    this._logger.debug(`Late answer to cancelled request ${requestId} ignored`);
+    return true;
   }
   /**
    * @internal
@@ -1116,11 +1510,12 @@ var Peer = class {
     const handler = this._requestHandlers.get(request.method);
     if (!handler) {
       this._logger.error(`No request handler for ${request.method}`);
-      this.sendError(Errors.methodNotFound, request.id);
+      this._replyError(Errors.methodNotFound, request.id);
       return;
     }
-    this._unansweredRequests.add(request.id);
-    handler(request.params, request.id, request.method);
+    const context = new IncomingRequest();
+    this._incomingRequests.set(request.id, context);
+    handler(request.params, request.id, request.method, context);
   }
   /**
    * @internal
@@ -1131,18 +1526,21 @@ var Peer = class {
     }
     this._closed = true;
     this._awaitingOpen = false;
-    this._unansweredRequests.clear();
+    const incomingRequests = Array.from(this._incomingRequests.values());
+    this._incomingRequests.clear();
+    this._cancelledRequests.clear();
     this._onClose.dispatch(
       void 0,
       (e) => this._logger.error("Close listener failed", e)
     );
-    if (this._pendingRequests.size == 0) {
-      return;
-    }
     const pendingRequests = Array.from(this._pendingRequests.values());
     this._pendingRequests.clear();
-    for (const completer of pendingRequests) {
-      completer.completeError(new ConnectionClosedException());
+    for (const pending of pendingRequests) {
+      pending.release?.();
+      pending.completer.completeError(new ConnectionClosedException());
+    }
+    for (const request of incomingRequests) {
+      request.abort(new ConnectionClosedException());
     }
   }
   /**
@@ -1175,6 +1573,19 @@ var NotificationObserver = class extends EventObserver {
 };
 function noop() {
 }
+function cancelReason(error) {
+  if (error instanceof RequestTimeoutException) {
+    return error.message;
+  }
+  const reason = error.reason;
+  if (typeof reason === "string") {
+    return reason;
+  }
+  if (reason instanceof Error && reason.message !== "") {
+    return reason.message;
+  }
+  return void 0;
+}
 export {
   ConnectionClosedException,
   Errors,
@@ -1184,6 +1595,9 @@ export {
   METHOD_NOT_FOUND,
   PARSE_ERROR,
   Peer,
+  REQUEST_CANCELLED,
+  RequestAbortedException,
+  RequestTimeoutException,
   RpcException,
   SERVER_ERROR,
   errorName,

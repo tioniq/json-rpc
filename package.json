@@ -2,7 +2,7 @@
   "name": "@tioniq/json-rpc",
   "private": false,
   "description": "JSON-RPC 2.0 duplex peer for Node.js and browsers: requests, notifications and batches in both directions over any message channel",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "license": "MIT",
   "types": "./dist/index.d.ts",

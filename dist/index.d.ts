@@ -43,12 +43,57 @@ declare const INTERNAL_ERROR = -32603;
  */
 declare const SERVER_ERROR = -32000;
 /**
+ * An error code indicating that the request was cancelled by the client before
+ * it was answered. Not part of the JSON-RPC 2.0 specification: it is the
+ * `RequestCancelled` code of the Language Server Protocol, used by peers with
+ * the `cancellation` option
+ */
+declare const REQUEST_CANCELLED = -32800;
+/**
  * Returns a human-readable name for [errorCode] if it's one specified by the JSON-RPC 2.0 spec.
  * If {@link errorCode} isn't defined in the JSON-RPC 2.0 spec, returns null.
  */
 declare function errorName(errorCode: number): string | null;
 
-type RequestHandler<T> = (request: unknown, requestId: RequestId, method: string) => PromiseOrValue<T>;
+/**
+ * Handles an incoming request. See {@link Peer.setRequestHandler}
+ * @param request the request params
+ * @param requestId the request id
+ * @param method the request method
+ * @param context the request's context, with an abort signal
+ */
+type RequestHandler<T> = (request: unknown, requestId: RequestId, method: string, context: RequestContext) => PromiseOrValue<T>;
+/**
+ * The context a request handler gets with an incoming request
+ */
+interface RequestContext {
+    /**
+     * Aborted when the request no longer needs an answer: when the connection
+     * closes (or the peer is disposed) before the request is answered, and, with
+     * the `cancellation` option, when the other side cancels the request. Its
+     * reason is a `ConnectionClosedException` or an `RpcException` with code
+     * {@link REQUEST_CANCELLED}
+     */
+    readonly signal: AbortSignal;
+}
+/**
+ * Options of an outgoing request
+ */
+interface RequestOptions {
+    /**
+     * Gives up on the request when it aborts: the request rejects with a
+     * `RequestAbortedException` carrying the signal's reason. An already aborted
+     * signal rejects the request without sending it
+     */
+    signal?: AbortSignal;
+    /**
+     * Gives up on the request when it is not answered within this many
+     * milliseconds: the request rejects with a `RequestTimeoutException`.
+     * Overrides the peer's `requestTimeout`; `Infinity` disables it for this
+     * request
+     */
+    timeout?: number;
+}
 /**
  * A JSON-RPC 2.0 error object.
  * The error codes from and including -32768 to -32000 are reserved for pre-defined errors.
@@ -149,12 +194,28 @@ interface Notification {
     params?: unknown;
 }
 
-type DefaultErrors = "parseError" | "invalidRequest" | "methodNotFound" | "invalidParams" | "internalError" | "serverError";
+type DefaultErrors = "parseError" | "invalidRequest" | "methodNotFound" | "invalidParams" | "internalError" | "serverError" | "requestCancelled";
 declare const Errors: Readonly<{
     [key in DefaultErrors]: Error;
 }>;
 declare class ConnectionClosedException extends globalThis.Error {
     constructor();
+}
+/**
+ * {@link Peer.sendRequest} rejects with it when the `signal` passed to the
+ * request aborts. `reason` is the signal's reason
+ */
+declare class RequestAbortedException extends globalThis.Error {
+    readonly reason: unknown;
+    constructor(reason?: unknown);
+}
+/**
+ * {@link Peer.sendRequest} rejects with it when the request is not answered
+ * within its timeout. `timeout` is that timeout in milliseconds
+ */
+declare class RequestTimeoutException extends globalThis.Error {
+    readonly timeout: number;
+    constructor(timeout: number);
 }
 /**
  * A JSON-RPC error as an exception. {@link Peer.sendRequest} rejects with it
@@ -303,6 +364,36 @@ interface PeerOptions {
      * @param e
      */
     exceptionDetailsProvider?: (e: unknown) => unknown;
+    /**
+     * Timeout in milliseconds of every request sent with {@link Peer.sendRequest}
+     * that does not set its own `timeout`. A request not answered in time
+     * rejects with {@link RequestTimeoutException}
+     * @default undefined (no timeout)
+     */
+    requestTimeout?: number;
+    /**
+     * Request cancellation over the protocol. JSON-RPC 2.0 has no cancellation;
+     * this follows the Language Server Protocol's `$/cancelRequest`, and both
+     * sides must enable it:
+     * - when a request sent by this peer is aborted or times out, the peer sends
+     *   the other side a notification with the params `{ id, reason? }`;
+     * - when such a notification arrives for a request this peer has not
+     *   answered yet, the signal of the request's handler aborts and the request
+     *   is answered with the error {@link Errors.requestCancelled} (code
+     *   `-32800`). The handler's own answer is then dropped.
+     *
+     * `true` uses the method `$/cancelRequest`. The notification is handled by
+     * the peer and not delivered to `onNotification` subscribers
+     * @default undefined (disabled)
+     */
+    cancellation?: boolean | CancellationOptions;
+}
+interface CancellationOptions {
+    /**
+     * The method of the cancel notification
+     * @default "$/cancelRequest"
+     */
+    method?: string;
 }
 /**
  * Json-RPC 2.0 Duplex Peer implementation. Can be used for both client and server sides.
@@ -362,6 +453,7 @@ declare class Peer implements IDisposable {
      * Send a request with the method and specified params
      * @param method request method
      * @param params request payload data. Must be provided
+     * @param options an abort signal and a timeout for the request
      * @return a response value if the request completed successfully
      * @throws RpcException (as a rejection) when the other side answered with an
      * error. Its `code`, `message` and `data` are those of the error object
@@ -369,17 +461,22 @@ declare class Peer implements IDisposable {
      * closed during the request. Thrown synchronously when the connection is
      * already closed
      * @throws ObjectDisposedException synchronously when the peer is disposed
+     * @throws RequestAbortedException (as a rejection) when `options.signal`
+     * aborts before the answer arrives, or is already aborted (the request is
+     * then not sent)
+     * @throws RequestTimeoutException (as a rejection) when the answer does not
+     * arrive within the timeout
      * @example
      * ```ts
      * const peer = new Peer(channel)
      * // ...
      * const response = await peer.sendRequest("cart.add", {
      *  productId: productId
-     * })
+     * }, { timeout: 5000 })
      * console.info("Product", productId, "is added to the card with response", response)
      * ```
      */
-    sendRequest(method: string, params?: unknown): Promise<unknown>;
+    sendRequest(method: string, params?: unknown, options?: RequestOptions): Promise<unknown>;
     /**
      * Send a notification with the method and specified params. A notification
      * is not confirmed: if the channel fails to send it asynchronously, the
@@ -416,6 +513,10 @@ declare class Peer implements IDisposable {
      * The handler may also answer the request itself with {@link sendResponse}
      * or {@link sendError} before it returns (or before its promise settles); in
      * that case no further response is sent for the request.
+     *
+     * The handler gets a {@link rpc.RequestContext} as its last argument. Its
+     * `signal` aborts when the request no longer needs an answer: the connection
+     * closed or, with the `cancellation` option, the other side cancelled it
      * @param method request method
      * @param handler request handler
      * @returns disposable object that will unset the handler on dispose
@@ -429,5 +530,5 @@ declare class Peer implements IDisposable {
 }
 declare function isRpcError(e: unknown): e is Error;
 
-export { ConnectionClosedException, Errors, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, Peer, RpcException, SERVER_ERROR, errorName, isRpcError };
-export type { Channel, ChannelMinimal, ClosableChannel, Deserializer, Error, EventEndData, EventStartData, EventTracer, IncomeNotificationEvent, IncomeRequestEvent, Logger, Notification, OutcomeErrorEvent, OutcomeNotificationEvent, OutcomeRequestEvent, OutcomeResponseEvent, PeerOptions, PromiseOrValue, Request, RequestHandler, RequestId, Response, Serializer, TimeProvider, Tracer };
+export { ConnectionClosedException, Errors, INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR, Peer, REQUEST_CANCELLED, RequestAbortedException, RequestTimeoutException, RpcException, SERVER_ERROR, errorName, isRpcError };
+export type { CancellationOptions, Channel, ChannelMinimal, ClosableChannel, Deserializer, Error, EventEndData, EventStartData, EventTracer, IncomeNotificationEvent, IncomeRequestEvent, Logger, Notification, OutcomeErrorEvent, OutcomeNotificationEvent, OutcomeRequestEvent, OutcomeResponseEvent, PeerOptions, PromiseOrValue, Request, RequestContext, RequestHandler, RequestId, RequestOptions, Response, Serializer, TimeProvider, Tracer };
