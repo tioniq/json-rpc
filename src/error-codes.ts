@@ -39,6 +39,14 @@ export const INTERNAL_ERROR = -32603
 export const SERVER_ERROR = -32000 // 32000 to -32099
 
 /**
+ * An error code indicating that the request was cancelled by the client before
+ * it was answered. Not part of the JSON-RPC 2.0 specification: it is the
+ * `RequestCancelled` code of the Language Server Protocol, used by peers with
+ * the `cancellation` option
+ */
+export const REQUEST_CANCELLED = -32800
+
+/**
  * Returns a human-readable name for [errorCode] if it's one specified by the JSON-RPC 2.0 spec.
  * If {@link errorCode} isn't defined in the JSON-RPC 2.0 spec, returns null.
  */
@@ -54,6 +62,8 @@ export function errorName(errorCode: number): string | null {
       return "Invalid parameters"
     case INTERNAL_ERROR:
       return "Internal error"
+    case REQUEST_CANCELLED:
+      return "Request cancelled"
   }
   if (errorCode >= -32099 && errorCode <= -32000) {
     return "Server error"

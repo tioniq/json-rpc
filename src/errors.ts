@@ -4,6 +4,7 @@ import {
   INVALID_REQUEST,
   METHOD_NOT_FOUND,
   PARSE_ERROR,
+  REQUEST_CANCELLED,
   SERVER_ERROR,
 } from "./error-codes.ts"
 // biome-ignore lint/suspicious/noShadowRestrictedNames: This is a false positive
@@ -16,6 +17,7 @@ type DefaultErrors =
   | "invalidParams"
   | "internalError"
   | "serverError"
+  | "requestCancelled"
 
 export const Errors: Readonly<{
   [key in DefaultErrors]: Error
@@ -44,12 +46,44 @@ export const Errors: Readonly<{
     code: SERVER_ERROR,
     message: "Server error",
   },
+  requestCancelled: {
+    code: REQUEST_CANCELLED,
+    message: "Request cancelled",
+  },
 }
 
 export class ConnectionClosedException extends globalThis.Error {
   constructor() {
     super("Connection closed")
     this.name = "ConnectionClosedException"
+  }
+}
+
+/**
+ * {@link Peer.sendRequest} rejects with it when the `signal` passed to the
+ * request aborts. `reason` is the signal's reason
+ */
+export class RequestAbortedException extends globalThis.Error {
+  readonly reason: unknown
+
+  constructor(reason?: unknown) {
+    super("Request aborted")
+    this.name = "RequestAbortedException"
+    this.reason = reason
+  }
+}
+
+/**
+ * {@link Peer.sendRequest} rejects with it when the request is not answered
+ * within its timeout. `timeout` is that timeout in milliseconds
+ */
+export class RequestTimeoutException extends globalThis.Error {
+  readonly timeout: number
+
+  constructor(timeout: number) {
+    super(`Request timed out after ${timeout} ms`)
+    this.name = "RequestTimeoutException"
+    this.timeout = timeout
   }
 }
 

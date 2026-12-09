@@ -7,7 +7,13 @@ import {
 import { EventObserver, EventSafeDispatcher } from "@tioniq/eventiq"
 import type { Channel } from "./channel.ts"
 import { INTERNAL_ERROR } from "./error-codes.ts"
-import { ConnectionClosedException, Errors, RpcException } from "./errors.ts"
+import {
+  ConnectionClosedException,
+  Errors,
+  RequestAbortedException,
+  RequestTimeoutException,
+  RpcException,
+} from "./errors.ts"
 import type { Logger } from "./logger/logger.ts"
 import { noopLogger } from "./logger/noop-logger.ts"
 import {
@@ -31,6 +37,23 @@ import { Completer } from "./utils/completer.ts"
 import { uuid } from "./utils/uuid.ts"
 
 type NotificationListener = (params: unknown) => void
+
+/**
+ * The method of the cancel notification when the `cancellation` option does
+ * not name one
+ */
+const DEFAULT_CANCEL_METHOD = "$/cancelRequest"
+
+/**
+ * The longest timeout a timer supports. A longer request timeout never fires
+ */
+const MAX_TIMEOUT = 2_147_483_647
+
+/**
+ * How many ids of requests the peer gave up on it remembers, to ignore their
+ * late answers quietly
+ */
+const MAX_CANCELLED_REQUESTS = 1024
 
 export type Deserializer = (data: string) => PromiseOrValue<unknown>
 export type Serializer = (data: unknown) => PromiseOrValue<string>
@@ -117,6 +140,84 @@ export interface PeerOptions {
    * @param e
    */
   exceptionDetailsProvider?: (e: unknown) => unknown
+
+  /**
+   * Timeout in milliseconds of every request sent with {@link Peer.sendRequest}
+   * that does not set its own `timeout`. A request not answered in time
+   * rejects with {@link RequestTimeoutException}
+   * @default undefined (no timeout)
+   */
+  requestTimeout?: number
+
+  /**
+   * Request cancellation over the protocol. JSON-RPC 2.0 has no cancellation;
+   * this follows the Language Server Protocol's `$/cancelRequest`, and both
+   * sides must enable it:
+   * - when a request sent by this peer is aborted or times out, the peer sends
+   *   the other side a notification with the params `{ id, reason? }`;
+   * - when such a notification arrives for a request this peer has not
+   *   answered yet, the signal of the request's handler aborts and the request
+   *   is answered with the error {@link Errors.requestCancelled} (code
+   *   `-32800`). The handler's own answer is then dropped.
+   *
+   * `true` uses the method `$/cancelRequest`. The notification is handled by
+   * the peer and not delivered to `onNotification` subscribers
+   * @default undefined (disabled)
+   */
+  cancellation?: boolean | CancellationOptions
+}
+
+export interface CancellationOptions {
+  /**
+   * The method of the cancel notification
+   * @default "$/cancelRequest"
+   */
+  method?: string
+}
+
+/**
+ * A request sent by the peer that waits for its answer
+ */
+interface PendingRequest {
+  readonly completer: Completer<unknown>
+  /**
+   * Removes the abort listener and the timer of the request, if it has any
+   */
+  release?: () => void
+}
+
+/**
+ * The state of an incoming request the peer has passed to a handler. It is the
+ * context the handler gets
+ */
+class IncomingRequest implements rpc.RequestContext {
+  /**
+   * The request has been answered, by the handler itself or by the peer
+   */
+  answered = false
+  private _controller: AbortController | undefined
+  private _aborted = false
+  private _reason: unknown
+
+  get signal(): AbortSignal {
+    // Created on first use: most handlers never look at the signal
+    if (this._controller === undefined) {
+      this._controller = new AbortController()
+      if (this._aborted) {
+        this._controller.abort(this._reason)
+      }
+    }
+    return this._controller.signal
+  }
+
+  abort(reason: unknown): void {
+    if (this._aborted) {
+      return
+    }
+    this._aborted = true
+    this._reason = reason
+    this._controller?.abort(reason)
+  }
 }
 
 let ordinal = 0
@@ -153,21 +254,29 @@ export class Peer implements IDisposable {
   /**
    * @internal
    */
-  private readonly _pendingRequests = new Map<
-    rpc.RequestId,
-    Completer<unknown>
-  >()
+  private readonly _pendingRequests = new Map<rpc.RequestId, PendingRequest>()
   /**
-   * Ids of incoming requests that have not been answered yet
+   * Ids of sent requests the peer gave up on (aborted or timed out), whose
+   * late answers are ignored without an error
    * @internal
    */
-  private readonly _unansweredRequests = new Set<rpc.RequestId>()
+  private readonly _cancelledRequests = new Set<rpc.RequestId>()
+  /**
+   * Incoming requests that have not been answered yet
+   * @internal
+   */
+  private readonly _incomingRequests = new Map<rpc.RequestId, IncomingRequest>()
   /**
    * @internal
    */
   private readonly _requestHandlers = new Map<
     string,
-    (request: unknown, requestId: RequestId, method: string) => void
+    (
+      request: unknown,
+      requestId: RequestId,
+      method: string,
+      context: IncomingRequest,
+    ) => void
   >()
   /**
    * @internal
@@ -197,6 +306,16 @@ export class Peer implements IDisposable {
    * @internal
    */
   private readonly _exceptionDetailsProvider: (e: unknown) => unknown
+  /**
+   * @internal
+   */
+  private readonly _requestTimeout: number | undefined
+  /**
+   * The method of cancel notifications; undefined when cancellation over the
+   * protocol is disabled
+   * @internal
+   */
+  private readonly _cancelMethod: string | undefined
   /**
    * @internal
    */
@@ -240,6 +359,14 @@ export class Peer implements IDisposable {
     this._timeProvider = options?.timeProvider ?? defaultTimeProvider
     this._exceptionDetailsProvider =
       options?.exceptionDetailsProvider ?? (() => undefined)
+    this._requestTimeout = options?.requestTimeout
+    const cancellation = options?.cancellation
+    this._cancelMethod =
+      cancellation === true
+        ? DEFAULT_CANCEL_METHOD
+        : cancellation
+          ? (cancellation.method ?? DEFAULT_CANCEL_METHOD)
+          : undefined
     this._tracer = new TracerImpl(this._timeProvider)
     this._disposables.add(
       this._receiver.onParseMessageFailed.subscribe((e) => {
@@ -363,6 +490,7 @@ export class Peer implements IDisposable {
    * Send a request with the method and specified params
    * @param method request method
    * @param params request payload data. Must be provided
+   * @param options an abort signal and a timeout for the request
    * @return a response value if the request completed successfully
    * @throws RpcException (as a rejection) when the other side answered with an
    * error. Its `code`, `message` and `data` are those of the error object
@@ -370,22 +498,41 @@ export class Peer implements IDisposable {
    * closed during the request. Thrown synchronously when the connection is
    * already closed
    * @throws ObjectDisposedException synchronously when the peer is disposed
+   * @throws RequestAbortedException (as a rejection) when `options.signal`
+   * aborts before the answer arrives, or is already aborted (the request is
+   * then not sent)
+   * @throws RequestTimeoutException (as a rejection) when the answer does not
+   * arrive within the timeout
    * @example
    * ```ts
    * const peer = new Peer(channel)
    * // ...
    * const response = await peer.sendRequest("cart.add", {
    *  productId: productId
-   * })
+   * }, { timeout: 5000 })
    * console.info("Product", productId, "is added to the card with response", response)
    * ```
    */
-  sendRequest(method: string, params?: unknown): Promise<unknown> {
+  sendRequest(
+    method: string,
+    params?: unknown,
+    options?: rpc.RequestOptions,
+  ): Promise<unknown> {
     this._disposables.throwIfDisposed()
     this._checkConnection()
+    const signal = options?.signal
+    if (signal?.aborted) {
+      return Promise.reject(new RequestAbortedException(signal.reason))
+    }
     const id = ++this._idCounter
-    const completer = new Completer<unknown>()
-    this._pendingRequests.set(id, completer)
+    const pending: PendingRequest = { completer: new Completer<unknown>() }
+    this._pendingRequests.set(id, pending)
+    this._watchRequest(
+      id,
+      pending,
+      signal,
+      options?.timeout ?? this._requestTimeout,
+    )
     const request: rpc.Request = {
       id: id,
       method: method,
@@ -401,11 +548,11 @@ export class Peer implements IDisposable {
           () => this._sendMessage(request),
           noop,
           (e) => {
-            completer.completeError(e)
-            this._pendingRequests.delete(id)
+            this._takePendingRequest(id)
+            pending.completer.completeError(e)
           },
         )
-        return await completer.promise
+        return await pending.completer.promise
       },
     )
   }
@@ -449,7 +596,7 @@ export class Peer implements IDisposable {
    */
   sendError(error: rpc.Error, requestId?: rpc.RequestId | undefined): void {
     if (requestId !== undefined) {
-      this._unansweredRequests.delete(requestId)
+      this._markAnswered(requestId)
     }
     this._disposables.throwIfDisposed()
     this._checkConnection()
@@ -466,7 +613,7 @@ export class Peer implements IDisposable {
    * @param response response data. The request id and the result must be provided
    */
   sendResponse(response: rpc.Response): void {
-    this._unansweredRequests.delete(response.id)
+    this._markAnswered(response.id)
     this._disposables.throwIfDisposed()
     this._checkConnection()
     handlePromiseOrValueFunction(
@@ -497,6 +644,10 @@ export class Peer implements IDisposable {
    * The handler may also answer the request itself with {@link sendResponse}
    * or {@link sendError} before it returns (or before its promise settles); in
    * that case no further response is sent for the request.
+   *
+   * The handler gets a {@link rpc.RequestContext} as its last argument. Its
+   * `signal` aborts when the request no longer needs an answer: the connection
+   * closed or, with the `cancellation` option, the other side cancelled it
    * @param method request method
    * @param handler request handler
    * @returns disposable object that will unset the handler on dispose
@@ -509,6 +660,7 @@ export class Peer implements IDisposable {
       request: unknown,
       requestId: RequestId,
       method: string,
+      context: IncomingRequest,
     ) => {
       handlePromiseOrValueFunction(
         () =>
@@ -523,21 +675,10 @@ export class Peer implements IDisposable {
             },
             () =>
               runPromiseOrValue(
-                () => handler(request, requestId, method),
-                (response) => {
-                  if (
-                    response === undefined &&
-                    !this._unansweredRequests.has(requestId)
-                  ) {
-                    // Already answered by the handler itself
-                    return
-                  }
-                  this._replyResult({
-                    id: requestId,
-                    result: response ?? null,
-                  })
-                },
-                (e) => this._replyError(this._errorFromException(e), requestId),
+                () => handler(request, requestId, method, context),
+                (response) =>
+                  this._replyHandlerResult(context, requestId, response),
+                (e) => this._replyHandlerError(context, requestId, e),
               ),
           ),
         noop,
@@ -614,11 +755,15 @@ export class Peer implements IDisposable {
    * a failure cannot escape into the handling of the incoming messages
    * @internal
    */
-  private _replyError(error: rpc.Error, requestId?: rpc.RequestId): void {
+  private _replyError(
+    error: rpc.Error,
+    requestId?: rpc.RequestId,
+    request?: IncomingRequest,
+  ): void {
     if (requestId !== undefined) {
-      this._unansweredRequests.delete(requestId)
+      this._markAnswered(requestId, request)
     }
-    if (!this._canReply()) {
+    if (!this._canSend()) {
       this._logger.debug("Not sending error, the connection is closed", {
         error,
         requestId,
@@ -637,9 +782,9 @@ export class Peer implements IDisposable {
    * {@link _replyError}
    * @internal
    */
-  private _replyResult(response: rpc.Response): void {
-    this._unansweredRequests.delete(response.id)
-    if (!this._canReply()) {
+  private _replyResult(response: rpc.Response, request: IncomingRequest): void {
+    this._markAnswered(response.id, request)
+    if (!this._canSend()) {
       this._logger.debug("Not sending response, the connection is closed", {
         response,
       })
@@ -650,6 +795,225 @@ export class Peer implements IDisposable {
       noop,
       (e) => this._logResponseSendFailure(response, e),
     )
+  }
+
+  /**
+   * Answer a request with the value its handler returned, unless the request
+   * is already answered: by the handler itself, or by the peer because it was
+   * cancelled
+   * @internal
+   */
+  private _replyHandlerResult(
+    request: IncomingRequest,
+    requestId: rpc.RequestId,
+    result: unknown,
+  ): void {
+    if (request.answered) {
+      // A handler that answered by itself usually returns nothing
+      if (result !== undefined) {
+        this._logger.debug(
+          `Request ${requestId} is already answered, the handler's result is dropped`,
+          result,
+        )
+      }
+      return
+    }
+    this._replyResult({ id: requestId, result: result ?? null }, request)
+  }
+
+  /**
+   * Answer a request with the exception its handler threw, unless the request
+   * is already answered
+   * @internal
+   */
+  private _replyHandlerError(
+    request: IncomingRequest,
+    requestId: rpc.RequestId,
+    exception: unknown,
+  ): void {
+    if (request.answered) {
+      this._logger.debug(
+        `Request ${requestId} is already answered, the handler's exception is dropped`,
+        exception,
+      )
+      return
+    }
+    this._replyError(this._errorFromException(exception), requestId, request)
+  }
+
+  /**
+   * Mark an incoming request answered. With `request`, only that request is
+   * forgotten, not a later one that reused its id
+   * @internal
+   */
+  private _markAnswered(
+    requestId: rpc.RequestId,
+    request?: IncomingRequest,
+  ): void {
+    const current = this._incomingRequests.get(requestId)
+    if (request !== undefined) {
+      request.answered = true
+      if (current !== request) {
+        return
+      }
+    } else if (current === undefined) {
+      return
+    } else {
+      current.answered = true
+    }
+    this._incomingRequests.delete(requestId)
+  }
+
+  /**
+   * Abort a request sent by the peer when its signal aborts, and time it out
+   * @internal
+   */
+  private _watchRequest(
+    id: rpc.RequestId,
+    pending: PendingRequest,
+    signal: AbortSignal | undefined,
+    timeout: number | undefined,
+  ): void {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    if (
+      timeout !== undefined &&
+      Number.isFinite(timeout) &&
+      timeout <= MAX_TIMEOUT
+    ) {
+      timer = setTimeout(
+        () => this._giveUpRequest(id, new RequestTimeoutException(timeout)),
+        Math.max(timeout, 0),
+      )
+    }
+    let onAbort: (() => void) | undefined
+    if (signal !== undefined) {
+      const abort = () =>
+        this._giveUpRequest(id, new RequestAbortedException(signal.reason))
+      signal.addEventListener("abort", abort, { once: true })
+      onAbort = abort
+    }
+    if (timer === undefined && onAbort === undefined) {
+      return
+    }
+    pending.release = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+      if (onAbort !== undefined) {
+        signal?.removeEventListener("abort", onAbort)
+      }
+    }
+  }
+
+  /**
+   * Remove a pending request, releasing its abort listener and timer
+   * @internal
+   */
+  private _takePendingRequest(id: rpc.RequestId): PendingRequest | undefined {
+    const pending = this._pendingRequests.get(id)
+    if (pending === undefined) {
+      return undefined
+    }
+    this._pendingRequests.delete(id)
+    pending.release?.()
+    return pending
+  }
+
+  /**
+   * Stop waiting for the answer to a request: reject it and, with the
+   * `cancellation` option, tell the other side
+   * @internal
+   */
+  private _giveUpRequest(
+    id: rpc.RequestId,
+    error: RequestAbortedException | RequestTimeoutException,
+  ): void {
+    const pending = this._takePendingRequest(id)
+    if (pending === undefined) {
+      return
+    }
+    this._cancelledRequests.add(id)
+    if (this._cancelledRequests.size > MAX_CANCELLED_REQUESTS) {
+      // Forget the oldest: its late answer will be logged as unknown
+      const oldest = this._cancelledRequests.values().next().value
+      if (oldest !== undefined) {
+        this._cancelledRequests.delete(oldest)
+      }
+    }
+    pending.completer.completeError(error)
+    this._sendCancelNotification(id, error)
+  }
+
+  /**
+   * Tell the other side the peer no longer waits for a request. Never throws:
+   * failures are reported to the logger
+   * @internal
+   */
+  private _sendCancelNotification(
+    id: rpc.RequestId,
+    error: RequestAbortedException | RequestTimeoutException,
+  ): void {
+    const method = this._cancelMethod
+    if (method === undefined || !this._canSend()) {
+      return
+    }
+    const params: { id: rpc.RequestId; reason?: string } = { id }
+    const reason = cancelReason(error)
+    if (reason !== undefined) {
+      params.reason = reason
+    }
+    const notification: rpc.Notification = { method, params }
+    handlePromiseOrValueFunction(
+      () =>
+        this._tracer.outcomeNotification.start(
+          {
+            peer: this,
+            notification: notification,
+          },
+          () => this._sendMessage(notification),
+        ),
+      noop,
+      (e) =>
+        this._logger.error("Failed to send notification", {
+          notification,
+          error: e,
+        }),
+    )
+  }
+
+  /**
+   * Handle a cancel notification from the other side: abort the handler of
+   * the request and answer it as cancelled, unless the handler answers it
+   * while it aborts
+   * @internal
+   */
+  private _handleCancelNotification(params: unknown): void {
+    const id =
+      typeof params === "object" && params !== null
+        ? (params as { id?: unknown }).id
+        : undefined
+    if (typeof id !== "string" && typeof id !== "number") {
+      this._logger.debug("Invalid cancel notification", params)
+      return
+    }
+    const request = this._incomingRequests.get(id)
+    if (request === undefined) {
+      // Already answered, or never received
+      this._logger.debug(`Cancel for unknown request ${id} ignored`)
+      return
+    }
+    const reason = (params as { reason?: unknown }).reason
+    request.abort(
+      new RpcException(
+        reason === undefined
+          ? Errors.requestCancelled
+          : { ...Errors.requestCancelled, data: reason },
+      ),
+    )
+    if (request.answered) {
+      return
+    }
+    this._replyError(Errors.requestCancelled, id, request)
   }
 
   /**
@@ -688,7 +1052,7 @@ export class Peer implements IDisposable {
   /**
    * @internal
    */
-  private _canReply(): boolean {
+  private _canSend(): boolean {
     return !this._closed && !this._disposables.disposed
   }
 
@@ -775,6 +1139,10 @@ export class Peer implements IDisposable {
         notification: notification,
       },
       () => {
+        if (notification.method === this._cancelMethod) {
+          this._handleCancelNotification(notification.params)
+          return
+        }
         const dispatcher = this._onNotification.get(notification.method)
         if (!dispatcher) {
           this._logger.debug("Unhandled notification", notification.method)
@@ -813,8 +1181,11 @@ export class Peer implements IDisposable {
    * @internal
    */
   private _handleInvalidErrorResponse(e: InvalidErrorResponseEvent) {
-    const completer = this._pendingRequests.get(e.id)
-    if (completer === undefined) {
+    const pending = this._takePendingRequest(e.id)
+    if (pending === undefined) {
+      if (this._ignoreLateAnswer(e.id)) {
+        return
+      }
       this._handleInvalidRequest({
         request: e.response,
         error: new Error("Error object is invalid"),
@@ -825,8 +1196,7 @@ export class Peer implements IDisposable {
       `Request ${e.id} answered with an invalid error object`,
       e.response,
     )
-    this._pendingRequests.delete(e.id)
-    completer.completeError(
+    pending.completer.completeError(
       new RpcException({
         code: INTERNAL_ERROR,
         message: "Invalid error object",
@@ -839,28 +1209,48 @@ export class Peer implements IDisposable {
    * @internal
    */
   private _handleRequestError(requestId: rpc.RequestId, error: rpc.Error) {
-    const completer = this._pendingRequests.get(requestId)
-    if (completer == undefined) {
-      // A response is never answered, not even an unexpected one
-      this._logger.error(`Request ${requestId} not found`)
+    const pending = this._takePendingRequest(requestId)
+    if (pending === undefined) {
+      this._handleUnknownAnswer(requestId)
       return
     }
-    this._pendingRequests.delete(requestId)
-    completer.completeError(new RpcException(error))
+    pending.completer.completeError(new RpcException(error))
   }
 
   /**
    * @internal
    */
   private _handleResponse(response: rpc.Response) {
-    const completer = this._pendingRequests.get(response.id)
-    if (completer == null) {
-      // A response is never answered, not even an unexpected one
-      this._logger.error(`Request ${response.id} not found`)
+    const pending = this._takePendingRequest(response.id)
+    if (pending === undefined) {
+      this._handleUnknownAnswer(response.id)
       return
     }
-    this._pendingRequests.delete(response.id)
-    completer.complete(response.result)
+    pending.completer.complete(response.result)
+  }
+
+  /**
+   * An answer to no pending request. A response is never answered, not even
+   * an unexpected one
+   * @internal
+   */
+  private _handleUnknownAnswer(requestId: rpc.RequestId) {
+    if (this._ignoreLateAnswer(requestId)) {
+      return
+    }
+    this._logger.error(`Request ${requestId} not found`)
+  }
+
+  /**
+   * Whether an answer is the late answer to a request the peer gave up on
+   * @internal
+   */
+  private _ignoreLateAnswer(requestId: rpc.RequestId): boolean {
+    if (!this._cancelledRequests.delete(requestId)) {
+      return false
+    }
+    this._logger.debug(`Late answer to cancelled request ${requestId} ignored`)
+    return true
   }
 
   /**
@@ -873,8 +1263,9 @@ export class Peer implements IDisposable {
       this._replyError(Errors.methodNotFound, request.id)
       return
     }
-    this._unansweredRequests.add(request.id)
-    handler(request.params, request.id, request.method)
+    const context = new IncomingRequest()
+    this._incomingRequests.set(request.id, context)
+    handler(request.params, request.id, request.method, context)
   }
 
   /**
@@ -886,17 +1277,20 @@ export class Peer implements IDisposable {
     }
     this._closed = true
     this._awaitingOpen = false
-    this._unansweredRequests.clear()
+    const incomingRequests = Array.from(this._incomingRequests.values())
+    this._incomingRequests.clear()
+    this._cancelledRequests.clear()
     this._onClose.dispatch(undefined, (e) =>
       this._logger.error("Close listener failed", e),
     )
-    if (this._pendingRequests.size == 0) {
-      return
-    }
     const pendingRequests = Array.from(this._pendingRequests.values())
     this._pendingRequests.clear()
-    for (const completer of pendingRequests) {
-      completer.completeError(new ConnectionClosedException())
+    for (const pending of pendingRequests) {
+      pending.release?.()
+      pending.completer.completeError(new ConnectionClosedException())
+    }
+    for (const request of incomingRequests) {
+      request.abort(new ConnectionClosedException())
     }
   }
 
@@ -972,3 +1366,22 @@ class NotificationObserver extends EventObserver<unknown> {
 }
 
 function noop() {}
+
+/**
+ * The reason a cancel notification carries: a message, when there is one
+ */
+function cancelReason(
+  error: RequestAbortedException | RequestTimeoutException,
+): string | undefined {
+  if (error instanceof RequestTimeoutException) {
+    return error.message
+  }
+  const reason = error.reason
+  if (typeof reason === "string") {
+    return reason
+  }
+  if (reason instanceof Error && reason.message !== "") {
+    return reason.message
+  }
+  return undefined
+}

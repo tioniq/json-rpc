@@ -2,6 +2,7 @@ export type { Channel, ChannelMinimal, ClosableChannel } from "./channel.ts"
 export * from "./error-codes.ts"
 export * from "./errors.ts"
 export {
+  type CancellationOptions,
   type Deserializer,
   isRpcError,
   Peer,

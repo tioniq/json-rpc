@@ -1,10 +1,52 @@
 import type { PromiseOrValue } from "./utils/async.ts"
 
+/**
+ * Handles an incoming request. See {@link Peer.setRequestHandler}
+ * @param request the request params
+ * @param requestId the request id
+ * @param method the request method
+ * @param context the request's context, with an abort signal
+ */
 export type RequestHandler<T> = (
   request: unknown,
   requestId: RequestId,
   method: string,
+  context: RequestContext,
 ) => PromiseOrValue<T>
+
+/**
+ * The context a request handler gets with an incoming request
+ */
+export interface RequestContext {
+  /**
+   * Aborted when the request no longer needs an answer: when the connection
+   * closes (or the peer is disposed) before the request is answered, and, with
+   * the `cancellation` option, when the other side cancels the request. Its
+   * reason is a `ConnectionClosedException` or an `RpcException` with code
+   * {@link REQUEST_CANCELLED}
+   */
+  readonly signal: AbortSignal
+}
+
+/**
+ * Options of an outgoing request
+ */
+export interface RequestOptions {
+  /**
+   * Gives up on the request when it aborts: the request rejects with a
+   * `RequestAbortedException` carrying the signal's reason. An already aborted
+   * signal rejects the request without sending it
+   */
+  signal?: AbortSignal
+
+  /**
+   * Gives up on the request when it is not answered within this many
+   * milliseconds: the request rejects with a `RequestTimeoutException`.
+   * Overrides the peer's `requestTimeout`; `Infinity` disables it for this
+   * request
+   */
+  timeout?: number
+}
 
 /**
  * A JSON-RPC 2.0 error object.
