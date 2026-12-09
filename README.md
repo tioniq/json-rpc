@@ -81,6 +81,8 @@ peer.setRequestHandler("user.get", async (params) => {
 - `setRequestHandler` returns a disposable that removes the handler.
 - A handler may answer the request itself with `peer.sendResponse()` or `peer.sendError()` before it returns; the peer
   then sends nothing more for that request.
+- The handler gets a context as its fourth argument. Its `signal` aborts when the request no longer needs an answer:
+  the connection closed, or the other side cancelled the request (see [Cancellation](#cancellation-and-timeouts)).
 
 ### Sending requests
 
@@ -99,6 +101,8 @@ A response with `"result": null` (or, from lenient peers, without `result`) reso
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `RpcException`              | The other side answered with an error. `code`, `message` and `data` are those of the error object. A malformed error object gives code `-32603` "Invalid error object" with the original value in `data` |
 | `ConnectionClosedException` | The connection closed (or the peer was disposed) before the answer arrived                                                                                                                               |
+| `RequestAbortedException`   | The request's `signal` aborted before the answer arrived; `reason` is the signal's reason                                                                                                                |
+| `RequestTimeoutException`   | The answer did not arrive within the request's timeout; `timeout` is that timeout in milliseconds                                                                                                        |
 | the channel's error         | The channel failed to send the request                                                                                                                                                                   |
 
 `RpcException` is an `Error` with a stack, satisfies `isRpcError`, and `JSON.stringify` turns it into the plain
@@ -126,6 +130,59 @@ try {
 ```
 
 Errors not tied to a request arrive on `onGeneralError` as plain error objects (see below).
+
+### Cancellation and timeouts
+
+A request can be given up with an `AbortSignal` or a timeout in milliseconds. The pending request is then rejected and
+forgotten: an answer that still arrives is ignored.
+
+```typescript
+import {
+  RequestAbortedException,
+  RequestTimeoutException,
+} from "@tioniq/json-rpc"
+
+const controller = new AbortController()
+try {
+  await peer.sendRequest("search", "json", {
+    signal: controller.signal,
+    timeout: 5000,
+  })
+} catch (e) {
+  if (
+    e instanceof RequestAbortedException ||
+    e instanceof RequestTimeoutException
+  ) {
+    // Given up: controller.abort() was called, or 5 seconds passed
+  }
+}
+
+// Or a timeout for every request; a request's own `timeout` wins, `Infinity` disables it
+const peerWithTimeout = new Peer(channel, { requestTimeout: 10_000 })
+```
+
+An already aborted signal rejects the request without sending it.
+
+JSON-RPC 2.0 itself has no cancellation, so by default the other side keeps working on a request the peer gave up on.
+With the `cancellation` option **on both peers**, the peer that gives up also sends a `$/cancelRequest` notification
+with the params `{ id, reason? }` (as in the Language Server Protocol). The other peer then aborts the `signal` of the
+request's handler and answers the request with `-32800` "Request cancelled" (`Errors.requestCancelled`); what the
+handler returns or throws afterwards is not sent.
+
+```typescript
+const server = new Peer(serverChannel, { cancellation: true })
+server.setRequestHandler("search", async (params, id, method, { signal }) => {
+  const response = await fetch(searchUrl(params), { signal })
+  return await response.json()
+})
+
+const client = new Peer(clientChannel, { cancellation: true })
+await client.sendRequest("search", { query: "json" }, { timeout: 5000 })
+```
+
+`cancellation: { method: "..." }` uses another notification method. A handler's signal also aborts, with a
+`ConnectionClosedException` as its reason, when the connection closes or the peer is disposed, with or without the
+option.
 
 ### Notifications
 
@@ -192,6 +249,8 @@ console.log(await client.sendRequest("echo", "hello")) // "hello"
 | `checkIncomingVersion`     | `false`           | Answer incoming messages without `"jsonrpc": "2.0"` with an "Invalid request" error                 |
 | `closeChannelOnDispose`    | `false`           | Close the channel when the peer is disposed                                                         |
 | `exceptionDetailsProvider` | none              | Maps an exception thrown by a request handler to the `data` of the error response                   |
+| `requestTimeout`           | none              | Timeout in milliseconds of requests that do not set their own `timeout`                             |
+| `cancellation`             | disabled          | `true` or `{ method }`: send and handle cancel notifications (`$/cancelRequest` by default)         |
 | `timeProvider`             | `performance.now` | Clock used by the tracer                                                                            |
 
 ## Tracing
@@ -215,8 +274,10 @@ peer.tracer.outcomeRequest.onEnd.subscribe((e) => {
   (without one); otherwise an `id` with `error` is an error response and an `id` alone is a success response.
 - Malformed JSON is answered with `-32700` "Parse error" and malformed messages, empty batches and ids that are not a
   string, a number or null with `-32600` "Invalid request"; both carry `"id": null`.
-- Incoming batches (JSON arrays) are processed message by message. The answers to a batch are sent as individual
-  messages, or as one array when `batchDelay` is set.
+- Incoming batches (JSON arrays) are processed message by message, and a message that fails does not stop the others.
+  The answers to a batch are sent as individual messages, or as one array when `batchDelay` is set.
+- The answers the peer sends by itself (parse errors, invalid requests, "Method not found", the results and errors of
+  request handlers) never throw: a closed connection or a channel that fails to send is reported to the logger.
 - An incoming request with `"id": null` is treated as a notification.
 
 ## License

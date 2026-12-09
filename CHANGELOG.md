@@ -4,6 +4,40 @@ All notable changes to this package are documented in this file. The format is b
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **Request timeouts and abort signals.** `sendRequest(method, params, { signal, timeout })` gives up on a request when
+  the signal aborts or the timeout (in milliseconds) passes: the request rejects with the new
+  `RequestAbortedException` (carrying the signal's `reason`) or `RequestTimeoutException` (carrying the `timeout`). An
+  already aborted signal rejects without sending the request. The `requestTimeout` option sets a timeout for every
+  request that does not set its own; `timeout: Infinity` disables it for one request. A late answer to a request the
+  peer gave up on is ignored and logged at debug level only.
+- **Request handlers get a context** as a fourth argument, with a `signal` that aborts when the connection closes or
+  the peer is disposed before the request is answered (reason: `ConnectionClosedException`).
+- **Opt-in cancellation over the protocol.** With `cancellation: true` (or `{ method }`) on both peers, a peer that
+  gives up on a request sends a `$/cancelRequest` notification with `{ id, reason? }`, and the peer that handles the
+  request aborts the handler's signal (reason: an `RpcException` with code `-32800`) and answers with `-32800`
+  "Request cancelled", unless the handler answers while its signal aborts. The notification is consumed by the peer,
+  not delivered to `onNotification` subscribers. Cancels for unknown or answered requests are ignored.
+- `REQUEST_CANCELLED` (`-32800`, the Language Server Protocol's `RequestCancelled`), `Errors.requestCancelled`, and the
+  `RequestOptions`, `RequestContext` and `CancellationOptions` types.
+
+### Fixed
+
+- The answers the peer sends by itself while it handles incoming messages (parse errors, invalid requests, "Method not
+  found", and the results and errors of request handlers) no longer throw when the channel's `send` throws or the
+  connection is closed; the failure is logged. A throwing send used to escape into the channel's message listener and
+  skip the rest of an incoming batch, so a response later in the same batch left its request pending forever.
+- Every message of an incoming batch is handled on its own: anything thrown while one is handled is logged
+  ("Failed to handle message") and the others are still handled. An asynchronous deserializer can no longer cause an
+  unhandled rejection this way.
+- An `exceptionDetailsProvider` that throws is logged and the handler's exception is answered with a plain
+  "Server error". The request used to get no answer at all.
+- A request handler that answers by itself with `sendResponse` or `sendError` and then returns a value or throws no
+  longer sends a second answer for the same request.
+
 ## [0.1.1] - 2026-12-09
 
 ### Fixed
