@@ -210,6 +210,12 @@ export class Peer implements IDisposable {
    */
   private _closed = false
   /**
+   * The channel was not open when the peer was created and has not opened since: the peer counts as closed, but its
+   * close is still to come, when the channel closes or the peer is disposed.
+   * @internal
+   */
+  private _awaitingOpen = false
+  /**
    * @internal
    */
   private _idCounter = 0
@@ -279,6 +285,7 @@ export class Peer implements IDisposable {
     }
     if (this._channel.isOpen === false) {
       this._closed = true
+      this._awaitingOpen = true
     }
   }
 
@@ -308,7 +315,7 @@ export class Peer implements IDisposable {
 
   /**
    * Connection close event. Fired only once when connection closed or the Peer
-   * instance disposed
+   * instance disposed, also when the channel closes before it ever opened
    * @example
    * ```ts
    * const peer = new Peer(channel)
@@ -772,10 +779,11 @@ export class Peer implements IDisposable {
    * @internal
    */
   private _handleClose() {
-    if (this._closed) {
+    if (this._closed && !this._awaitingOpen) {
       return
     }
     this._closed = true
+    this._awaitingOpen = false
     this._unansweredRequests.clear()
     this._onClose.dispatch(undefined, (e) =>
       this._logger.error("Close listener failed", e),
@@ -798,6 +806,7 @@ export class Peer implements IDisposable {
       return
     }
     this._closed = false
+    this._awaitingOpen = false
     this._onOpen.dispatch(undefined, (e) =>
       this._logger.error("Open listener failed", e),
     )
