@@ -9,6 +9,9 @@ import {
   METHOD_NOT_FOUND,
   PARSE_ERROR,
   Peer,
+  REQUEST_CANCELLED,
+  RequestAbortedException,
+  RequestTimeoutException,
   RpcException,
   SERVER_ERROR,
 } from "../src"
@@ -22,6 +25,7 @@ describe("error codes", () => {
     expect(INVALID_PARAMS).toBe(-32602)
     expect(INTERNAL_ERROR).toBe(-32603)
     expect(SERVER_ERROR).toBe(-32000)
+    expect(REQUEST_CANCELLED).toBe(-32800)
   })
 
   it("names the predefined codes", () => {
@@ -32,6 +36,7 @@ describe("error codes", () => {
     expect(errorName(INTERNAL_ERROR)).toBe("Internal error")
     expect(errorName(-32000)).toBe("Server error")
     expect(errorName(-32099)).toBe("Server error")
+    expect(errorName(REQUEST_CANCELLED)).toBe("Request cancelled")
     expect(errorName(-32100)).toBeNull()
     expect(errorName(1)).toBeNull()
   })
@@ -44,11 +49,29 @@ describe("error codes", () => {
       INVALID_PARAMS,
       INTERNAL_ERROR,
       SERVER_ERROR,
+      REQUEST_CANCELLED,
     ])
   })
 })
 
 describe("exceptions", () => {
+  it("RequestAbortedException carries the abort reason", () => {
+    const reason = new Error("gone")
+    const e = new RequestAbortedException(reason)
+    expect(e).toBeInstanceOf(Error)
+    expect(e.name).toBe("RequestAbortedException")
+    expect(e.message).toBe("Request aborted")
+    expect(e.reason).toBe(reason)
+  })
+
+  it("RequestTimeoutException carries the timeout", () => {
+    const e = new RequestTimeoutException(250)
+    expect(e).toBeInstanceOf(Error)
+    expect(e.name).toBe("RequestTimeoutException")
+    expect(e.message).toBe("Request timed out after 250 ms")
+    expect(e.timeout).toBe(250)
+  })
+
   it("RpcException carries the error object", () => {
     const e = new RpcException({ code: 1, message: "m", data: { a: 1 } })
     expect(e).toBeInstanceOf(Error)
