@@ -234,6 +234,8 @@ export class Peer implements IDisposable {
       deserializer: options?.deserializer ?? JSON.parse,
       channel: channel,
       checkIncomingVersion: options?.checkIncomingVersion,
+      onError: (error, message) =>
+        this._logger.error("Failed to handle message", { message, error }),
     })
     this._timeProvider = options?.timeProvider ?? defaultTimeProvider
     this._exceptionDetailsProvider =
@@ -242,7 +244,7 @@ export class Peer implements IDisposable {
     this._disposables.add(
       this._receiver.onParseMessageFailed.subscribe((e) => {
         this._logger.error("Failed to parse message", e)
-        this.sendError(Errors.parseError)
+        this._replyError(Errors.parseError)
       }),
       this._receiver.onInvalidRequest.subscribe((e) =>
         this._handleInvalidRequest(e),
@@ -451,27 +453,11 @@ export class Peer implements IDisposable {
     }
     this._disposables.throwIfDisposed()
     this._checkConnection()
-    const result = this._tracer.outcomeError.start(
-      {
-        peer: this,
-        error: error,
-        requestId: requestId,
-      },
-      () =>
-        this._sendMessage({
-          error: error,
-          // JSON-RPC 2.0 requires the id member, null when there is no request
-          id: requestId ?? null,
-        }),
-    )
+    const result = this._sendErrorMessage(error, requestId)
     if (result instanceof Promise) {
-      result.catch((e: unknown) => {
-        this._logger.error("Failed to send error", {
-          error,
-          requestId,
-          exception: e,
-        })
-      })
+      result.catch((e: unknown) =>
+        this._logErrorSendFailure(error, requestId, e),
+      )
     }
   }
 
@@ -484,25 +470,9 @@ export class Peer implements IDisposable {
     this._disposables.throwIfDisposed()
     this._checkConnection()
     handlePromiseOrValueFunction(
-      () =>
-        this._tracer.outcomeResponse.start(
-          {
-            peer: this,
-            response: response,
-          },
-          () =>
-            this._sendMessage({
-              id: response.id,
-              result: response.result,
-            }),
-        ),
+      () => this._sendResponseMessage(response),
       noop,
-      (e) => {
-        this._logger.error("Failed to send response", {
-          response,
-          error: e,
-        })
-      },
+      (e) => this._logResponseSendFailure(response, e),
     )
   }
 
@@ -562,32 +532,12 @@ export class Peer implements IDisposable {
                     // Already answered by the handler itself
                     return
                   }
-                  this.sendResponse({
+                  this._replyResult({
                     id: requestId,
                     result: response ?? null,
                   })
                 },
-                (e) => {
-                  let error: rpc.Error
-                  if (isRpcError(e)) {
-                    error = {
-                      code: e.code,
-                      message: e.message,
-                      data: e.data,
-                    }
-                  } else {
-                    const details = this._exceptionDetailsProvider(e)
-                    if (details !== undefined) {
-                      error = {
-                        ...Errors.serverError,
-                        data: details,
-                      }
-                    } else {
-                      error = Errors.serverError
-                    }
-                  }
-                  this.sendError(error, requestId)
-                },
+                (e) => this._replyError(this._errorFromException(e), requestId),
               ),
           ),
         noop,
@@ -616,6 +566,158 @@ export class Peer implements IDisposable {
    */
   private _sendMessage(message: JsonRpcMessage): PromiseOrValue<void> {
     return this._sender.sendMessage(message)
+  }
+
+  /**
+   * @internal
+   */
+  private _sendErrorMessage(
+    error: rpc.Error,
+    requestId: rpc.RequestId | undefined,
+  ): PromiseOrValue<void> {
+    return this._tracer.outcomeError.start(
+      {
+        peer: this,
+        error: error,
+        requestId: requestId,
+      },
+      () =>
+        this._sendMessage({
+          error: error,
+          // JSON-RPC 2.0 requires the id member, null when there is no request
+          id: requestId ?? null,
+        }),
+    )
+  }
+
+  /**
+   * @internal
+   */
+  private _sendResponseMessage(response: rpc.Response): PromiseOrValue<void> {
+    return this._tracer.outcomeResponse.start(
+      {
+        peer: this,
+        response: response,
+      },
+      () =>
+        this._sendMessage({
+          id: response.id,
+          result: response.result,
+        }),
+    )
+  }
+
+  /**
+   * Send an error the peer answers with by itself while it handles incoming
+   * messages. Unlike {@link sendError} it never throws: a closed connection, a
+   * channel that throws and a send that rejects are reported to the logger, so
+   * a failure cannot escape into the handling of the incoming messages
+   * @internal
+   */
+  private _replyError(error: rpc.Error, requestId?: rpc.RequestId): void {
+    if (requestId !== undefined) {
+      this._unansweredRequests.delete(requestId)
+    }
+    if (!this._canReply()) {
+      this._logger.debug("Not sending error, the connection is closed", {
+        error,
+        requestId,
+      })
+      return
+    }
+    handlePromiseOrValueFunction(
+      () => this._sendErrorMessage(error, requestId),
+      noop,
+      (e) => this._logErrorSendFailure(error, requestId, e),
+    )
+  }
+
+  /**
+   * Send a response the peer answers with by itself. Never throws, see
+   * {@link _replyError}
+   * @internal
+   */
+  private _replyResult(response: rpc.Response): void {
+    this._unansweredRequests.delete(response.id)
+    if (!this._canReply()) {
+      this._logger.debug("Not sending response, the connection is closed", {
+        response,
+      })
+      return
+    }
+    handlePromiseOrValueFunction(
+      () => this._sendResponseMessage(response),
+      noop,
+      (e) => this._logResponseSendFailure(response, e),
+    )
+  }
+
+  /**
+   * The error object a request handler's exception is answered with. Never
+   * throws: an `exceptionDetailsProvider` that throws is reported to the logger
+   * and the error goes without details
+   * @internal
+   */
+  private _errorFromException(e: unknown): rpc.Error {
+    if (isRpcError(e)) {
+      return {
+        code: e.code,
+        message: e.message,
+        data: e.data,
+      }
+    }
+    let details: unknown
+    try {
+      details = this._exceptionDetailsProvider(e)
+    } catch (providerError) {
+      this._logger.error("Exception details provider failed", {
+        exception: e,
+        error: providerError,
+      })
+      return Errors.serverError
+    }
+    if (details === undefined) {
+      return Errors.serverError
+    }
+    return {
+      ...Errors.serverError,
+      data: details,
+    }
+  }
+
+  /**
+   * @internal
+   */
+  private _canReply(): boolean {
+    return !this._closed && !this._disposables.disposed
+  }
+
+  /**
+   * @internal
+   */
+  private _logErrorSendFailure(
+    error: rpc.Error,
+    requestId: rpc.RequestId | undefined,
+    exception: unknown,
+  ): void {
+    this._logger.error("Failed to send error", {
+      error,
+      requestId,
+      exception,
+    })
+  }
+
+  /**
+   * @internal
+   */
+  private _logResponseSendFailure(
+    response: rpc.Response,
+    error: unknown,
+  ): void {
+    this._logger.error("Failed to send response", {
+      response,
+      error,
+    })
   }
 
   /**
@@ -693,7 +795,7 @@ export class Peer implements IDisposable {
    */
   private _handleInvalidRequest(e: InvalidRequestEvent) {
     this._logger.error("Invalid request", e)
-    this.sendError({
+    this._replyError({
       ...Errors.invalidRequest,
       data: {
         details:
@@ -768,7 +870,7 @@ export class Peer implements IDisposable {
     const handler = this._requestHandlers.get(request.method)
     if (!handler) {
       this._logger.error(`No request handler for ${request.method}`)
-      this.sendError(Errors.methodNotFound, request.id)
+      this._replyError(Errors.methodNotFound, request.id)
       return
     }
     this._unansweredRequests.add(request.id)

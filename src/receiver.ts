@@ -8,6 +8,12 @@ export interface RpcMessageReceiverOptions {
   channel: Channel<string>
   deserializer: Deserializer
   checkIncomingVersion?: boolean
+  /**
+   * Receives an exception thrown while a message (or one message of a batch)
+   * was handled. Nothing thrown while handling a message escapes into the
+   * channel's message listener
+   */
+  onError: (error: unknown, message: unknown) => void
 }
 
 export interface ParseMessageFailedEvent {
@@ -40,6 +46,7 @@ export class RpcMessageReceiver extends Disposable {
   private readonly _channel: Channel<string>
   private readonly _checkIncomingVersion: boolean
   private readonly _deserializer: Deserializer
+  private readonly _onError: (error: unknown, message: unknown) => void
   private readonly _onParseMessageFailed =
     new EventDispatcher<ParseMessageFailedEvent>()
   private readonly _onInvalidRequest =
@@ -60,6 +67,7 @@ export class RpcMessageReceiver extends Disposable {
     this._channel = options.channel
     this._checkIncomingVersion = options.checkIncomingVersion ?? false
     this._deserializer = options.deserializer
+    this._onError = options.onError
     this.addDisposable(
       this._channel.onMessage.subscribe((m) => this._parseMessage(m)),
     )
@@ -102,7 +110,7 @@ export class RpcMessageReceiver extends Disposable {
     try {
       data = this._deserializer(message)
     } catch (e) {
-      this._onParseMessageFailed.dispatch({ message, error: e })
+      this._parseMessageFailed(message, e)
       return
     }
     if (!(data instanceof Promise)) {
@@ -111,11 +119,29 @@ export class RpcMessageReceiver extends Disposable {
     }
     data.then(
       (d) => this._handleMessage(d),
-      (e) => this._onParseMessageFailed.dispatch({ message, error: e }),
+      (e) => this._parseMessageFailed(message, e),
+    )
+  }
+
+  private _parseMessageFailed(message: string, error: unknown): void {
+    this._guard(message, () =>
+      this._onParseMessageFailed.dispatch({ message, error }),
     )
   }
 
   private _handleMessage(data: unknown): void {
+    if (Array.isArray(data) && data.length > 0) {
+      // Every message of a batch is handled on its own: one that fails does
+      // not keep the others from being handled
+      for (const item of data) {
+        this._guard(item, () => this._handleMessageObject(item))
+      }
+      return
+    }
+    this._guard(data, () => this._handleSingleMessage(data))
+  }
+
+  private _handleSingleMessage(data: unknown): void {
     if (typeof data !== "object" || data === null) {
       this._onInvalidRequest.dispatch({
         request: data,
@@ -124,19 +150,29 @@ export class RpcMessageReceiver extends Disposable {
       return
     }
     if (Array.isArray(data)) {
-      if (data.length === 0) {
-        this._onInvalidRequest.dispatch({
-          request: data,
-          error: new Error("Empty batch"),
-        })
-        return
-      }
-      for (const item of data) {
-        this._handleMessageObject(item)
-      }
+      this._onInvalidRequest.dispatch({
+        request: data,
+        error: new Error("Empty batch"),
+      })
       return
     }
     this._handleMessageObject(data)
+  }
+
+  /**
+   * Run the handling of a message, reporting what it throws to the error
+   * callback instead of letting it escape
+   */
+  private _guard(message: unknown, action: () => void): void {
+    try {
+      action()
+    } catch (e) {
+      try {
+        this._onError(e, message)
+      } catch {
+        // Reporting failed as well: there is nowhere left to report to
+      }
+    }
   }
 
   private _handleMessageObject(data: MessageObject): void {
